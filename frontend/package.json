@@ -47,7 +47,7 @@
     "@angular-eslint/eslint-plugin-template": "^21.4.0",
     "@angular-eslint/template-parser": "^21.4.0",
     "@angular/build": "^21.2.22",
-    "@angular/cli": "^21.2.22",
+    "@angular/cli": "^22.3.0",
     "@angular/compiler-cli": "^21.2.22",
     "@types/jasmine": "^6.0.0",
     "@types/leaflet": "^1.9.23",
