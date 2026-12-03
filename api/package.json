@@ -37,7 +37,7 @@
     "@nestjs/jwt": "^11.0.0",
     "@nestjs/passport": "^11.0.5",
     "@nestjs/platform-express": "^11.1.24",
-    "@nestjs/platform-socket.io": "^11.2.11",
+    "@nestjs/platform-socket.io": "^12.6.3",
     "@nestjs/schedule": "^6.1.3",
     "@nestjs/swagger": "^11.4.7",
     "@nestjs/typeorm": "^11.0.0",
