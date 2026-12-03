@@ -40,7 +40,7 @@ jobs:
 
       - name: Run cargo audit on contracts
         working-directory: contracts
-        run: cargo audit -f Cargo.lock --ignore RUSTSEC-2026-0124 --ignore RUSTSEC-2026-0387
+        run: cargo audit -f Cargo.lock --ignore RUSTSEC-2026-0124 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0620
 
   npm-audit:
     name: NPM Dependency Audit (${{ matrix.package }})

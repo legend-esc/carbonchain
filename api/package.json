@@ -95,8 +95,10 @@
   },
   "overrides": {
     "@graphql-tools/utils": "^13.2.2",
+    "cross-spawn": "^7.0.7",
     "js-yaml": "^5.5.0",
-    "multer": "^2.5.0"
+    "multer": "^2.5.0",
+    "ws": "^8.22.3"
   },
   "jest": {
     "moduleFileExtensions": [

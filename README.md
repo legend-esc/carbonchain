@@ -502,17 +502,17 @@ All existing contract methods remain unchanged. Session features are opt-in, all
 - [x] Load testing scripts
 
 ### Phase 2 — Complete & Polish
-- [ ] Retirement certificate PDF generation *(endpoint exists, CertificateService needs wiring)*
-- [ ] Retirement certificate viewer UI (`/certificates/:id`)
-- [ ] Mobile-responsive frontend layout
+- [x] Retirement certificate PDF generation
+- [x] Retirement certificate viewer UI (`/certificates/:id`)
+- [x] Mobile-responsive frontend layout
 - [ ] Mainnet deployment with production hardening
 
 ### Phase 3 — Marketplace & Trading
-- [ ] Limit order book — price/quantity matching beyond single-offer DEX listings
+- [x] Limit order book — price/quantity matching and real-time depth view
 - [ ] Credit bundling — package multiple credits into a basket offer
 - [ ] Automated market maker (AMM) pool for continuous liquidity
-- [ ] Price history charts and market analytics dashboard
-- [ ] Watchlist & price alerts for specific project credits
+- [x] Price history charts and market analytics dashboard
+- [x] Watchlist & price alerts for specific project credits
 - [ ] Secondary market fee distribution to original project issuers
 
 ### Phase 4 — Credit Lifecycle Extensions
@@ -520,10 +520,10 @@ All existing contract methods remain unchanged. Session features are opt-in, all
 - [ ] Credit expiry enforcement — automated cron for `expire_credit` past vintage cutoff
 - [ ] Credit dispute resolution UI — verifier/admin panel for dispute workflow
 - [ ] Fractional credit splitting wizard — step-by-step UI for `split_credit`
-- [ ] Credit portfolio analytics — CO₂e exposure, vintage spread, methodology breakdown
+- [x] Credit portfolio analytics — CO₂e exposure, vintage spread, methodology breakdown
 
 ### Phase 5 — Verifier & MRV Ecosystem
-- [ ] Verifier onboarding flow — self-service registration with document upload to IPFS
+- [x] Verifier onboarding flow — self-service registration and status tracking
 - [ ] Verifier reputation leaderboard — public ranking by approval count vs. dispute ratio
 - [ ] MRV data dashboard — real-time satellite/IoT feed visualisation per project
 - [ ] Anomaly alert notifications — push/email when MRV oracle flags a project
@@ -532,20 +532,20 @@ All existing contract methods remain unchanged. Session features are opt-in, all
 
 ### Phase 6 — Compliance & Reporting
 - [ ] Corporate buyer dashboard — aggregate retirement receipts grouped by scope (1/2/3)
-- [ ] Exportable compliance reports — PDF/CSV for annual ESG disclosures
-- [ ] API webhooks for retirement events — push notifications to buyer systems
+- [x] Exportable compliance reports — PDF/CSV for annual ESG disclosures
+- [x] API webhooks for retirement events — push notifications to buyer systems
 - [ ] CORSIA / Article 6 labelling — compliance framework tags on credits
 - [ ] Double-counting prevention registry — cross-check against national registries via API
 
 ### Phase 7 — Ecosystem & Integrations
 - [ ] Freighter deep-link flows — one-click retirement from external dApps
-- [ ] Public embeddable retirement widget — iframe badge for corporate sustainability pages
+- [x] Public embeddable retirement widget — SVG/embeddable badge for corporate sustainability pages
 - [ ] REST API public developer portal — rate-limited open API with API key management
 - [ ] Stellar federation address support — human-readable identifiers (e.g. `company*carbonchain.io`)
 - [ ] Cross-chain bridge (EVM) — mirror retirement proofs on Ethereum/Polygon for DeFi integrations
 
 ### Phase 8 — Operations & Scale
-- [ ] PostgreSQL read replica — geographic redundancy for high-read workloads
+- [x] PostgreSQL read replica — replication setup for high-read workloads
 - [ ] Multi-region deployment — geographic redundancy for API and IPFS pinning
 - [ ] On-chain governance — token-weighted voting on methodology standards and fee parameters
 - [ ] Contract upgrade governance — time-locked multi-sig for WASM upgrades

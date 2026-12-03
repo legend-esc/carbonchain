@@ -19,9 +19,15 @@
 # Reason:  Host-only simulation dependency (excluded from wasm32v1-none contract builds);
 #          elliptic-curve 0.13 pins crypto-bigint ^0.5 with no semver-compatible fix until
 #          soroban-sdk upgrades upstream.
+# RUSTSEC-2026-0620
+# Package: curve25519-dalek 4.1.3 (transitive via ed25519-dalek / soroban-env-host)
+# Reason:  x86_64 AVX-512 backend arithmetic bug; host-only simulation dependency
+#          excluded from wasm32v1-none contract builds. Fixing requires a breaking
+#          >=5.1.0 upgrade upstream in ed25519-dalek / soroban-sdk.
 ignore = [
   "RUSTSEC-2026-0009",
   "RUSTSEC-2024-0436",
   "RUSTSEC-2026-0097",
   "RUSTSEC-2026-0387",
+  "RUSTSEC-2026-0620",
 ]
