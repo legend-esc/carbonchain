@@ -6,7 +6,6 @@ import { NetworkIndicatorComponent } from './core/components/network-indicator.c
 import { LocaleSwitcherComponent } from './core/components/locale-switcher.component';
 import { ThemeService } from './core/services/theme.service';
 import { TranslatePipe } from './core/pipes/translate.pipe';
-import { ToastComponent } from './shared/components/toast.component';
 import { BreadcrumbsComponent } from './shared/components/breadcrumbs.component';
 import { OnlineStatusService } from './core/services/online-status.service';
 import { InstallPromptComponent } from './core/components/install-prompt.component';
@@ -37,7 +36,6 @@ import { CurrencyStateService } from './shared/services/currency-state.service';
     NetworkIndicatorComponent,
     LocaleSwitcherComponent,
     TranslatePipe,
-    ToastComponent,
     BreadcrumbsComponent,
     InstallPromptComponent,
     TxStatusModalComponent,

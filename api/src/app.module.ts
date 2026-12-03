@@ -1,9 +1,4 @@
-import {
-  MiddlewareConsumer,
-  Module,
-  NestModule,
-  RequestMethod,
-} from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -14,8 +9,6 @@ import { envValidationSchema } from './env-validation';
 import { CacheModule } from './common/cache.module';
 import { CacheWarmingService } from './common/cache-warming.service';
 import { RequestIdMiddleware } from './common/request-id.middleware';
-import { RequestLoggingMiddleware } from './common/request-logging.middleware';
-import { IdempotencyMiddleware } from './common/middleware/idempotency.middleware';
 import { LoggingMiddleware } from './common/logging.middleware';
 import { IdempotencyInterceptor } from './common/idempotency.interceptor';
 import { StructuredExceptionFilter } from './common/filters/structured-exception.filter';
@@ -112,12 +105,5 @@ export class AppModule implements NestModule {
     consumer
       .apply(RequestIdMiddleware, LoggingMiddleware, RequestMetricsMiddleware)
       .forRoutes('*');
-
-    consumer
-      .apply(IdempotencyMiddleware)
-      .forRoutes(
-        { path: '*', method: RequestMethod.POST },
-        { path: '*', method: RequestMethod.PUT },
-      );
   }
 }

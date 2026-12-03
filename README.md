@@ -8,20 +8,16 @@ CarbonChain is a Soroban-native platform for issuing, trading, and retiring toke
 
 ## Features
 
-- Credit issuance with verifier multi-sig approval
-- Permanent on-chain retirement with tamper-proof certificates
-- On-chain offer-book marketplace for secondary market trading (Stellar DEX AMM integration is a Phase 3 roadmap item)
-- MRV oracle interface for real-time carbon sequestration monitoring
-- IPFS-anchored project documentation (methodology, satellite imagery, audits)
-- Session-based audit trail for all credit lifecycle operations
-- Replay attack protection on all contract state transitions
-- Fractional credits (0.1 tonne resolution via i128 storage)
-  - Unit convention: **1 tonne = 1,000,000 units**, minimum unit = 100,000 (= 0.1 tonne)
-  - All `tonnes` values must be a positive multiple of 100,000; non-multiples are rejected
-- Anchor info discovery for SEP-10 authenticated interactions
-- Health monitoring for registered verifier nodes
-- Event emission for all state changes
-- Comprehensive error handling with stable error codes
+- **Credit Registry:** Register projects, submit credits, and enforce verifier multi-sig approval before minting
+- **Retirement Engine:** Permanently burn tokens with immutable on-chain retirement receipts
+- **Marketplace:** On-chain offer-book listings with fractional credit support (Stellar DEX AMM integration is a Phase 3 roadmap item)
+- **MRV Oracle:** Authenticated data ingestion from IoT/satellite feeds with anomaly flagging
+- **IPFS Anchoring:** Project documentation (methodology, satellite imagery, audits) anchored via IPFS
+- **Session Traceability & Audit Trail:** Session-based grouping and immutable lifecycle audit trail
+- **Replay Protection:** Nonce-based multi-level protection on all contract state transitions
+- **Fractional Credits:** 0.1 tonne resolution via `i128` storage (`1 tonne = 1,000,000 units`, minimum unit = `100,000`; non-multiples are rejected)
+- **SEP-10 & Credential Security:** Anchor info discovery for SEP-10 authentication; admin keypair never exposed to the frontend (user operations signed via Freighter)
+- **Monitoring & Error Handling:** Health monitoring for verifier nodes, event emission for all state changes, and stable error codes
 
 ---
 
@@ -76,35 +72,6 @@ contract.approve_and_mint(&verifier, &credit_id);
 // Retire a credit
 contract.retire(&buyer, &credit_id, &String::from_str(&env, "2024 Scope 3 offset"));
 ```
-
----
-
-## CLI Example
-
-See the complete issuance, trading, and retirement workflow:
-
-```bash
-# Run bash demo
-./examples/cli_example.sh
-
-# Or run Rust example
-cargo run --example cli_example
-```
-
-See `docs/guides/DOCTOR_COMMAND.md` for CLI environment diagnostics.
-
----
-
-## Key Features
-
-- **Credit Registry:** Register projects, submit credits, enforce verifier approval before minting
-- **Retirement Engine:** Permanently burn tokens with an immutable on-chain retirement record
-- **Marketplace:** On-chain offer-book listings with fractional credit support (Stellar DEX AMM integration is a Phase 3 roadmap item)
-- **MRV Oracle:** Authenticated data ingestion from IoT/satellite feeds with anomaly flagging
-- **Session Traceability:** Group operations into auditable sessions for compliance
-- **Audit Trail:** Immutable record of all lifecycle events
-- **Replay Protection:** Nonce-based multi-level protection on all contract operations
-- **Credential Security:** Admin keypair never exposed to frontend — all user ops signed via Freighter
 
 ---
 
@@ -173,7 +140,7 @@ carbonchain/
 │   ├── test/
 │   └── package.json
 │
-├── frontend/                   # Angular 17+ SPA
+├── frontend/                   # Angular 21 SPA
 │   ├── src/app/
 │   │   ├── core/               # Auth, wallet, HTTP services
 │   │   ├── shared/             # Reusable components and pipes
@@ -186,13 +153,18 @@ carbonchain/
 │   └── package.json
 │
 ├── shared/                     # Shared TypeScript types & constants
-├── scripts/                    # Deployment & testnet setup scripts
+├── scripts/                    # Deployment, load-test, and maintenance scripts
+├── helm/                       # Kubernetes Helm chart
+├── terraform/                  # Infrastructure-as-Code (AWS / GCP)
+├── nginx/                      # Reverse proxy & security headers config
 ├── docs/
 │   ├── README.md               # Full documentation index
-│   ├── architecture.md         # System architecture (this repo)
+│   ├── architecture.md         # System architecture
+│   ├── compliance/             # Carbon accounting standards & primer
+│   ├── contracts/              # Soroban state-machine, storage & gas docs
 │   ├── features/               # Feature-specific documentation
-│   └── guides/                 # Developer guides
-├── CLAUDE.md                   # Claude Code context file
+│   ├── guides/                 # Developer & operator guides
+│   └── ops/                    # Replication, Redis HA & secrets docs
 ├── CONTRIBUTING.md             # Contribution guide (Stellar Wave)
 └── README.md
 ```
@@ -205,21 +177,21 @@ carbonchain/
 |---|---|---|
 | Smart contracts | Rust + Soroban SDK | Credit registry, retirement, marketplace, oracle |
 | Blockchain | Stellar (testnet / mainnet) | Asset issuance, native DEX, claimable balances |
-| Backend | NestJS (Node.js 18+) | REST API, Stellar SDK integration, business logic |
-| Frontend | Angular 17+ | Marketplace UI, retirement flow, certificate viewer |
+| Backend | NestJS (Node.js 20+) | REST API, Stellar SDK integration, business logic |
+| Frontend | Angular 21 | Marketplace UI, retirement flow, certificate viewer |
 | Storage (off-chain) | IPFS / Filecoin via Pinata | Project docs, satellite imagery, audit reports |
 | Database | PostgreSQL | Off-chain indexing, user sessions, event cache |
 | Auth | Freighter Wallet + JWT (SEP-10) | Stellar wallet-based authentication |
 | Testing (contracts) | Soroban test SDK | Unit & integration tests |
 | Testing (api) | Jest + Supertest | API endpoint tests |
-| Testing (frontend) | Jasmine + Karma | Angular component & E2E tests |
+| Testing (frontend) | Vitest + Playwright | Angular unit, a11y, and E2E tests |
 | CI/CD | GitHub Actions | Automated test, lint, testnet deploy |
 
 ---
 
 ## Prerequisites
 
-- **Node.js** 18+ and **npm** 9+
+- **Node.js** 20+ and **npm** 9+
 - **Rust** (stable toolchain) — [rustup.rs](https://rustup.rs)
 - **Soroban CLI** — `cargo install --locked stellar-cli@26.1.0 --features opt`
 - **Docker** — for local PostgreSQL
@@ -245,12 +217,13 @@ cd carbonchain
 
 ```bash
 cp api/.env.example api/.env
+cp secrets/.env.secrets.example secrets/.env.secrets
 # Fill in ADMIN_SECRET_KEY, JWT_SECRET, and contract IDs — see Environment Variables below
 ```
 
 ### 3. Start the full stack with Docker Compose
 
-The `docker-compose.yml` starts all four services (PostgreSQL, Redis, API, Frontend) in the correct dependency order with health checks:
+The `docker-compose.yml` starts the local stack (PostgreSQL primary & replica, Redis HA with Sentinels, local Stellar quickstart, API, Frontend, and Nginx):
 
 ```bash
 docker compose up -d
@@ -343,17 +316,6 @@ REDIS_PASSWORD=changeme-local-dev
 REDIS_URL=redis://:changeme-local-dev@localhost:6379
 ```
 
-### `frontend/src/environments/environment.ts`
-
-```typescript
-export const environment = {
-  production: false,
-  apiUrl: 'http://localhost:3000',
-  stellarNetwork: 'testnet',
-  horizonUrl: 'https://horizon-testnet.stellar.org',
-};
-```
-
 ---
 
 ## Smart Contracts
@@ -378,30 +340,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 See `docs/features/ERROR_CODES_REFERENCE.md` for the full error code reference.
 
----
-
-## API Reference
-
-Base URL: `http://localhost:3000/api/v1`
-
-Swagger UI available at `http://localhost:3000/api/docs` in development.
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/credits` | List credits (filter by type, vintage, geography) |
-| `GET` | `/credits/:id` | Credit detail with full provenance chain |
-| `POST` | `/credits/issue` | Submit a new credit issuance request |
-| `POST` | `/credits/:id/retire` | Retire a credit, generate certificate |
-| `GET` | `/projects` | List registered projects |
-| `POST` | `/projects` | Register a project (uploads docs to IPFS) |
-| `GET` | `/certificates/:id` | Fetch retirement certificate by ID |
-| `GET` | `/marketplace/listings` | Active marketplace listings |
-| `POST` | `/marketplace/offer` | Create a sell offer |
-| `GET` | `/verifiers` | List registered verifiers |
-| `POST` | `/auth/challenge` | Request SEP-10 auth challenge |
-| `POST` | `/auth/verify` | Verify signed challenge, receive JWT |
-
-### New API Methods
+### Session & Audit Contract Methods
 
 **Session Management**
 
@@ -422,55 +361,42 @@ Swagger UI available at `http://localhost:3000/api/docs` in development.
 
 ---
 
+## API Reference
+
+Base URL: `http://localhost:3000`
+
+Swagger UI available at `http://localhost:3000/api/docs` in development.
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/credits` | List credits (filter by type, vintage, geography) |
+| `GET` | `/credits/:id` | Credit detail with full provenance chain |
+| `POST` | `/credits/issue` | Submit a new credit issuance request |
+| `POST` | `/credits/:id/retire` | Retire a credit, generate certificate |
+| `GET` | `/projects` | List registered projects |
+| `POST` | `/projects` | Register a project (uploads docs to IPFS) |
+| `GET` | `/certificates/:id` | Fetch retirement certificate by ID |
+| `GET` | `/marketplace/listings` | Active marketplace listings |
+| `POST` | `/marketplace/offer` | Create a sell offer |
+| `GET` | `/verifiers` | List registered verifiers |
+| `POST` | `/auth/challenge` | Request SEP-10 auth challenge |
+| `POST` | `/auth/verify` | Verify signed challenge, receive JWT |
+
+---
+
 ## Running Tests
 
 ```bash
 # Smart contract tests
 cd contracts && cargo test
 
-# Cross-platform path tests
-cd contracts && cargo test cross_platform
-
 # API unit + integration tests
 cd api && npm run test
 cd api && npm run test:e2e
 
-# Frontend tests
-cd frontend && ng test
+# Frontend unit tests (Vitest)
+cd frontend && npm test
 ```
-
-### Configuration Validation
-
-**Linux / macOS**
-
-```bash
-./validate_all.sh
-./pre_deploy_validate.sh
-```
-
-**Windows**
-
-```powershell
-.\validate_all.ps1
-.\pre_deploy_validate.ps1
-```
-
-### Environment Diagnostics
-
-```bash
-anchorkit doctor
-```
-
-The doctor command checks:
-
-- ✅ Rust toolchain installation
-- ✅ WASM target availability
-- ✅ Wallet configuration
-- ✅ Soroban RPC connectivity
-- ✅ Config file validity
-- ✅ Network connectivity
-
-See `docs/guides/DOCTOR_COMMAND.md` for complete documentation.
 
 ---
 
@@ -498,12 +424,15 @@ See `docs/guides/DOCTOR_COMMAND.md` for complete documentation.
 - `docs/features/LOGGING.md` — Logging system
 - `docs/features/DOMAIN_VALIDATION.md` — Domain validation for anchors
 
-### Guides
+### Guides & Architecture
 
-- `docs/guides/DOCTOR_COMMAND.md` — CLI diagnostics
-- `docs/guides/CONTRIBUTING.md` — Contribution guidelines
-- `docs/guides/ERROR_IMPLEMENTATION_GUIDE.md` — Error handling guide
-- `docs/guides/RETRY_QUICK_REFERENCE.md` — Retry patterns quick reference
+- `docs/architecture.md` — System design and data flows
+- `docs/guides/API_PLAYGROUND.md` — Swagger UI & API exploration guide
+- `docs/guides/A11Y_DEVELOPER_GUIDE.md` — Accessibility developer guide
+- `docs/guides/VERIFIER_AND_ORACLE_HANDBOOK.md` — Verifier node & MRV oracle handbook
+- `docs/contracts/state-machine.md` — Soroban state-machine & storage architecture
+- `docs/ops/secrets-management.md` — Secrets management for local and production deployments
+- `docs/compliance/CARBON_ACCOUNTING_PRIMER.md` — Carbon accounting standards & primer
 
 See `docs/README.md` for the complete documentation index.
 
@@ -541,7 +470,6 @@ See [SECURITY.md](SECURITY.md) for the vulnerability reporting and responsible d
 - Replay protection at multiple contract levels with nonce-based verification
 - Immutable audit logs — no delete functions on retirement or session records
 - Authorization checks on all state-mutating operations
-- `.claudeignore` excludes `ADMIN_SECRET_KEY` and all secrets from Claude Code context
 - `cargo audit` runs in CI on every push/PR — high-severity CVEs in Rust dependencies fail the build
 
 ---
@@ -638,7 +566,7 @@ For questions or issues:
 - Check the `docs/` documentation files
 - Review the API specification at `/api/docs`
 - Examine the test cases in `contracts/*/src/lib.rs`
-- Open a GitHub issue at [git@github.com:legend-esc/carbonchain.git](mailto:git@github.com)
+- Open a GitHub issue at [GitHub Issues](https://github.com/legend-esc/carbonchain/issues)
 
 ---
 

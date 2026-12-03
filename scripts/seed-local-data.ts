@@ -261,7 +261,7 @@ async function seedOffersViaApi(): Promise<void> {
   console.log(
     '  ℹ Offer seeding requires a live Soroban contract.\n' +
     '    Connect to Testnet and create offers through the UI, or run\n' +
-    '    scripts/smoke-test-contracts.sh to populate the contract order book.',
+    '    scripts/smoke-test.sh to verify the local deployment.',
   );
 }
 

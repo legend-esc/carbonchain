@@ -104,4 +104,4 @@ cd frontend && npm run start
 
 - **Environment Diagnostics:** Run the CLI doctor check (see [DOCTOR_COMMAND.md](DOCTOR_COMMAND.md)).
 - **Contract Architecture:** Read [docs/contracts/state-machine.md](../contracts/state-machine.md) to understand the carbon credit lifecycle and `DataKey` storage layout.
-- **Contributing Guidelines:** Review [CONTRIBUTING.md](../../CONTRIBUTING.md) and [PR_CHECKLIST.md](../../PR_CHECKLIST.md) before opening a pull request.
+- **Contributing Guidelines:** Review [CONTRIBUTING.md](../../CONTRIBUTING.md) and [.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md) before opening a pull request.

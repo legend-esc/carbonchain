@@ -6,7 +6,6 @@ import { WebhooksController } from '../src/webhooks/webhooks.controller';
 import { WebhooksService } from '../src/webhooks/webhooks.service';
 import { WebhookFilterService } from '../src/webhooks/webhook-filter.service';
 import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
-import { RolesGuard } from '../src/common/guards/roles.guard';
 import { AdminGuard } from '../src/admin/admin.guard';
 import { createHmac } from 'crypto';
 import { ConfigService } from '@nestjs/config';
@@ -66,8 +65,6 @@ describe('Webhook rotation & DLQ (e2e)', () => {
           return true;
         },
       })
-      .overrideGuard(RolesGuard)
-      .useValue({ canActivate: () => true })
       .overrideGuard(AdminGuard)
       .useValue({ canActivate: () => true })
       .compile();

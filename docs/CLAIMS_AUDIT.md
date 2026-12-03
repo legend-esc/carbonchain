@@ -98,7 +98,6 @@ grep -n '✅' IMPLEMENTATION_SUMMARY.md | grep -v '(see ' \
 ## Related Files
 
 - `IMPLEMENTATION_SUMMARY.md` — the document audited by this file
-- `FEATURES_IMPLEMENTED.md` — summary of issues #84–87 (not audited here; see separate review)
 - `.github/workflows/ci.yml` — contains `docs-drift` job that enforces citation rules
 - `README.md` — Roadmap section for aspirational claims
 

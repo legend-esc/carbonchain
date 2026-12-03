@@ -10,7 +10,7 @@
 # The container is intentionally kept alive after this script exits;
 # the workflow's cleanup step removes it via the exported container name.
 #
-# Usage (called from .github/workflows/backup-verification.yml):
+# Usage:
 #   ./scripts/verify-backup-restore.sh
 #
 # Required env vars:
@@ -188,13 +188,13 @@ RESTORE_DB_PORT="${RESTORE_DB_PORT}"
 DATABASE_RESTORE_URL="${DATABASE_RESTORE_URL}"
 EOF
 
-log "Writing pre-restore counts to ${COUNTS_FILE}"
+log "Writing post-restore counts to ${COUNTS_FILE}"
 cat > "$COUNTS_FILE" <<EOF
 # Written by scripts/verify-backup-restore.sh — sourced by workflow steps
-PRE_CREDITS=${PRE_CREDITS}
-PRE_PROJECTS=${PRE_PROJECTS}
-PRE_VERIFIERS=${PRE_VERIFIERS}
-PRE_RETIREMENT_RECORDS=${PRE_RETIREMENT_RECORDS}
+POST_CREDITS=${POST_CREDITS}
+POST_PROJECTS=${POST_PROJECTS}
+POST_VERIFIERS=${POST_VERIFIERS}
+POST_RETIREMENT_RECORDS=${POST_RETIREMENT_RECORDS}
 EOF
 
 pass "Backup ${LATEST_KEY} restored and verified successfully"

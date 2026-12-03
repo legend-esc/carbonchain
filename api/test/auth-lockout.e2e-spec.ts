@@ -13,7 +13,6 @@ import { StellarKeypairService } from '../src/stellar/stellar-keypair.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
-import { RolesGuard } from '../src/common/guards/roles.guard';
 import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
 import { AdminGuard } from '../src/admin/admin.guard';
 
@@ -144,7 +143,6 @@ describe('Auth account lockout (e2e) #1174', () => {
           },
         },
         Reflector,
-        RolesGuard,
         JwtAuthGuard,
       ],
     })
@@ -156,8 +154,6 @@ describe('Auth account lockout (e2e) #1174', () => {
           return true;
         },
       })
-      .overrideGuard(RolesGuard)
-      .useValue({ canActivate: () => true })
       .overrideGuard(AdminGuard)
       .useValue({ canActivate: () => true })
       .compile();
@@ -306,13 +302,10 @@ describe('Swagger documentation smoke test (e2e) #1176', () => {
           },
         },
         Reflector,
-        RolesGuard,
         JwtAuthGuard,
       ],
     })
       .overrideGuard(JwtAuthGuard)
-      .useValue({ canActivate: () => true })
-      .overrideGuard(RolesGuard)
       .useValue({ canActivate: () => true })
       .overrideGuard(AdminGuard)
       .useValue({ canActivate: () => true })

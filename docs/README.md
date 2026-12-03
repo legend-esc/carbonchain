@@ -9,8 +9,9 @@
 - [SEP-10 Auth](features/SEP10_AUTH.md)
 
 ## Guides
-- [Quick Start](QUICK_START.md)
-- [Doctor Command](guides/DOCTOR_COMMAND.md)
+- [Quick Start](../QUICK_START.md)
+- [Contributor Setup](guides/CONTRIBUTOR_SETUP.md) — Dev container & local onboarding guide
+- [API Playground](guides/API_PLAYGROUND.md) — Swagger UI & API exploration guide
 - [Accessibility Developer Guide](guides/A11Y_DEVELOPER_GUIDE.md)
 - [Verifier Node and MRV Oracle Handbook](guides/VERIFIER_AND_ORACLE_HANDBOOK.md) — Verifier registration, key management, webhook auth, and telemetry ingestion scripts
 

@@ -10,8 +10,8 @@
  *   3. GET  /api/v1/marketplace/offer/:id/xdr?buyerPublicKey=... (when JWT_TOKEN set)
  *
  * Usage:
- *   BASE_URL=http://localhost:3000 k6 run scripts/load-tests/k6-marketplace-stress.js
- *   BASE_URL=http://localhost:3000 JWT_TOKEN=<token> BUYER_PUBLIC_KEY=<G...> k6 run scripts/load-tests/k6-marketplace-stress.js
+ *   BASE_URL=http://localhost:3000 k6 run scripts/load-test/k6-marketplace-stress.js
+ *   BASE_URL=http://localhost:3000 JWT_TOKEN=<token> BUYER_PUBLIC_KEY=<G...> k6 run scripts/load-test/k6-marketplace-stress.js
  */
 
 import http from 'k6/http';

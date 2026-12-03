@@ -8,9 +8,6 @@ build/
 .yarn/
 yarn.lock
 pnpm-lock.yaml
-*.tgz
-*.tar.gz
-
 # Packed npm tarballs
 *.tgz
 *.tar.gz
@@ -76,7 +73,6 @@ cypress/downloads/
 .karma/
 
 # ── Build Artifacts ───────────────────────────────────────────────────────────
-build/
 *.js.map
 *.d.ts.map
 *.tsbuildinfo
@@ -115,10 +111,6 @@ pids/
 *.seed
 *.pid.lock
 
-# Production Redis ACL files with real passwords (local dev placeholder is committed).
-# In production, inject config/redis/users.acl from a secrets manager.
-config/redis/*.prod.acl
-
 # ── Profiling ─────────────────────────────────────────────────────────────────
 *.heapsnapshot
 *.cpuprofile
@@ -132,8 +124,6 @@ Desktop.ini
 # ── AI / Codespace tooling ────────────────────────────────────────────────────
 # Kiro AI artifacts (session state, agent configs)
 .kiro/
-# Devcontainer
-.devcontainer/
 
 # ── Local override files — not for source control ─────────────────────────────
 *.local
@@ -151,19 +141,20 @@ lhci_reports/
 # ── Markdown implementation notes (generated during dev) ──────────────────────
 BATCH_*.md
 FEATURES_IMPLEMENTED.md
-IMPLEMENTATION_SUMMARY.md
 PR_CHECKLIST.md
 SOROBAN_FEATURES_*.md
 FRONTEND_FEATURES_*.md
-IMPLEMENTATIONS_*.md
+IMPLEMENTATIONS_*.*
 TEST_INVARIANTS_*.md
-WINDOWS_SETUP.md
-QUICK_START.md
 
 # ── Environment / secrets ─────────────────────────────────────────────────────
 .env
-.env.*
-!.env.example
+
+# ── Terraform local state & variable files ────────────────────────────────────
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
 
 # ── Claude AI tooling ─────────────────────────────────────────────────────────
 .claude/
