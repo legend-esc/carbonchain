@@ -1419,7 +1419,11 @@ impl CreditRegistry {
     ///
     /// Equivalent to `list_credits_by_owner(owner)[offset..offset+limit]`, but
     /// callers that only need one page avoid transferring the owner's full
-    /// credit list over the wire.
+    /// credit list over the wire. Like `list_credits_by_owner`, credits in a
+    /// terminal status (Retired, Disputed, or Expired) are excluded before
+    /// pagination, so `offset`/`limit` index into the filtered list. Use
+    /// `list_credits_by_owner_history` for the full history including
+    /// terminal statuses.
     pub fn get_credits_by_owner_paginated(
         env: Env,
         owner: Address,
@@ -1436,7 +1440,11 @@ impl CreditRegistry {
         let mut owned: Vec<BytesN<32>> = Vec::new(&env);
         for id in all.iter() {
             if let Some(credit) = get_credit(&env, &id) {
-                if credit.owner == owner {
+                if credit.owner == owner
+                    && credit.status != CreditStatus::Retired
+                    && credit.status != CreditStatus::Disputed
+                    && credit.status != CreditStatus::Expired
+                {
                     owned.push_back(id);
                 }
             }
@@ -2735,6 +2743,116 @@ mod tests {
         let recipient_page = client.get_credits_by_owner_paginated(&recipient, &0, &10);
         assert_eq!(recipient_page.len(), 1);
         assert_eq!(recipient_page.get(0).unwrap(), id);
+    }
+
+    #[test]
+    fn test_get_credits_by_owner_paginated_excludes_terminal_statuses() {
+        let (env, client, admin, verifier) = setup();
+        client.register_verifier(&admin, &verifier, &client.get_nonce(&admin));
+        let issuer = Address::generate(&env);
+        client.register_issuer(&admin, &issuer, &client.get_nonce(&admin));
+        client.register_methodology(
+            &admin,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "Verified Carbon Standard"),
+            &client.get_nonce(&admin),
+        );
+        client.register_project(
+            &admin,
+            &String::from_str(&env, "PROJ-PAGE-TERM"),
+            &String::from_str(&env, "Test Project"),
+            &String::from_str(&env, "A test project"),
+            &String::from_str(&env, "NG"),
+        );
+
+        let mut ids = soroban_sdk::Vec::new(&env);
+        for year in 2018u32..2023u32 {
+            let id = client.submit_credit(
+                &issuer,
+                &String::from_str(&env, "PROJ-PAGE-TERM"),
+                &year,
+                &String::from_str(&env, "VCS"),
+                &String::from_str(&env, "NG"),
+                &1_000_000,
+                &String::from_str(&env, "bafybei123"),
+                &client.get_nonce(&issuer),
+            );
+            ids.push_back(id);
+        }
+        // Mint every credit to Active so terminal transitions are valid.
+        for id in ids.iter() {
+            client.approve_and_mint(&verifier, &id, &client.get_nonce(&verifier));
+        }
+
+        // ids[0] stays Active, ids[1] -> Retired, ids[2] -> Disputed,
+        // ids[3] -> Expired, ids[4] stays Active.
+        client.mark_retired(&ids.get(1).unwrap());
+        let disputer = Address::generate(&env);
+        client.dispute_credit(
+            &disputer,
+            &ids.get(2).unwrap(),
+            &String::from_str(&env, "bafybei-dispute"),
+        );
+        client.expire_credit(&admin, &ids.get(3).unwrap());
+
+        assert_eq!(
+            client.get_credit(&ids.get(0).unwrap()).status,
+            CreditStatus::Active
+        );
+        assert_eq!(
+            client.get_credit(&ids.get(1).unwrap()).status,
+            CreditStatus::Retired
+        );
+        assert_eq!(
+            client.get_credit(&ids.get(2).unwrap()).status,
+            CreditStatus::Disputed
+        );
+        assert_eq!(
+            client.get_credit(&ids.get(3).unwrap()).status,
+            CreditStatus::Expired
+        );
+        assert_eq!(
+            client.get_credit(&ids.get(4).unwrap()).status,
+            CreditStatus::Active
+        );
+
+        // Full history still contains every credit.
+        assert_eq!(client.list_credits_by_owner_history(&issuer).len(), 5);
+
+        // Filtered views only contain the two Active credits, in order.
+        let listed = client.list_credits_by_owner(&issuer);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed.get(0).unwrap(), ids.get(0).unwrap());
+        assert_eq!(listed.get(1).unwrap(), ids.get(4).unwrap());
+
+        let page = client.get_credits_by_owner_paginated(&issuer, &0, &10);
+        assert_eq!(page.len(), 2);
+        assert_eq!(page.get(0).unwrap(), ids.get(0).unwrap());
+        assert_eq!(page.get(1).unwrap(), ids.get(4).unwrap());
+
+        // Pagination is computed over the filtered list: offset 1 must be
+        // the second Active credit, not the Retired credit at raw index 1.
+        let first = client.get_credits_by_owner_paginated(&issuer, &0, &1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first.get(0).unwrap(), ids.get(0).unwrap());
+
+        let second = client.get_credits_by_owner_paginated(&issuer, &1, &1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second.get(0).unwrap(), ids.get(4).unwrap());
+
+        // Past-the-end and extreme offsets return empty without overflow.
+        assert_eq!(
+            client
+                .get_credits_by_owner_paginated(&issuer, &2, &10)
+                .len(),
+            0
+        );
+        assert_eq!(
+            client
+                .get_credits_by_owner_paginated(&issuer, &u32::MAX, &100)
+                .len(),
+            0
+        );
     }
 
     #[test]
