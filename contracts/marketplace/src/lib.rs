@@ -1772,6 +1772,18 @@ impl Marketplace {
             .persistent()
             .extend_ttl(&DataKey::TotalVolumeTokens, TTL_THRESHOLD, MIN_TTL);
 
+        // #1497: notify indexers/listeners of every successful fill. `price`
+        // is the amount paid for this invocation: the full offer price on a
+        // full fill, or the proportional (rounded-up) amount on a partial
+        // fill, so partial fills are distinguishable from full fills.
+        OfferFilled {
+            buyer: buyer.clone(),
+            seller: offer.seller.clone(),
+            offer_id,
+            price_xlm: price,
+        }
+        .publish(&env);
+
         Ok(())
     }
 
@@ -3748,6 +3760,94 @@ mod tests {
         // Token should have moved: buyer -price, seller +price
         assert_eq!(token.balance(&buyer), 0);
         assert_eq!(token.balance(&seller), price);
+    }
+
+    #[test]
+    fn test_buy_offer_emits_offer_filled_event_on_full_fill() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, registry, credit_id, token) = setup_with_token(&env);
+
+        let price = 10_000_000i128;
+        let offer_id = client.create_offer(
+            &seller,
+            &credit_id,
+            &price,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+
+        let buyer = Address::generate(&env);
+        token.set_balance(&buyer, &price);
+        client.buy_offer(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &client.get_nonce(&buyer),
+        );
+
+        let event = OfferFilled {
+            buyer: buyer.clone(),
+            seller: seller.clone(),
+            offer_id,
+            price_xlm: price,
+        };
+        let events = env.events().all();
+        assert!(events
+            .events()
+            .contains(&event.to_xdr(&env, &client.address)));
+        assert!(!client.get_offer(&offer_id).active);
+    }
+
+    #[test]
+    fn test_buy_offer_quantity_emits_offer_filled_event_on_partial_fill() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, registry, credit_id, token) = setup_with_token(&env);
+
+        let price = 10_000_000i128;
+        let offer_id = client.create_offer(
+            &seller,
+            &credit_id,
+            &price,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+
+        let buyer = Address::generate(&env);
+        token.set_balance(&buyer, &price);
+        // Buy 300_000 of 1_000_000 tonnes: proportional price is 3_000_000.
+        client.buy_offer_quantity(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &300_000,
+            &client.get_nonce(&buyer),
+        );
+
+        let event = OfferFilled {
+            buyer: buyer.clone(),
+            seller: seller.clone(),
+            offer_id,
+            price_xlm: 3_000_000,
+        };
+        let events = env.events().all();
+        assert!(events
+            .events()
+            .contains(&event.to_xdr(&env, &client.address)));
+
+        // The offer remains active for the unsold remainder.
+        let remaining = client.get_offer(&offer_id);
+        assert!(remaining.active);
+        assert_eq!(remaining.tonnes, 700_000);
+        assert_eq!(remaining.price_amount, 7_000_000);
+        assert_eq!(token.balance(&seller), 3_000_000);
     }
 
     #[test]
