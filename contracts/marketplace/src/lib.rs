@@ -1539,6 +1539,14 @@ impl Marketplace {
             }
         }
 
+        // #1500: re-validate that SAC tokens on the offer are still allowed
+        // (an admin may have delisted the token after the offer was created).
+        if let AssetType::Asset(ref sac) = offer.price_asset {
+            if !Self::is_token_allowed(&env, sac) {
+                return Err(MarketplaceError::InvalidToken);
+            }
+        }
+
         let quantity = purchase_tonnes.unwrap_or(offer.tonnes);
         if quantity <= 0 || quantity % 100_000 != 0 || quantity > offer.tonnes {
             return Err(MarketplaceError::InvalidTonnes);
@@ -4865,5 +4873,52 @@ mod tests {
             assert_eq!(registry.get_credit(&credit_id).owner, buyer);
             assert!(!client.get_offer(&offer_id).active);
         }
+    }
+
+    #[test]
+    fn test_buy_offer_sac_token_delisted_fails() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, admin, registry, credit_id, token) = setup_with_token(&env);
+
+        // Allow the SAC token on the marketplace allowlist.
+        let add_nonce = client.get_nonce(&admin);
+        client.add_allowed_token(&admin, &token.address, &add_nonce);
+        assert!(client.is_token_allowed_query(&token.address));
+
+        // Seller creates a SAC offer denominated in the token.
+        let seller_nonce = client.get_nonce(&seller);
+        let offer_id = client.create_offer_with_asset(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &AssetType::Asset(token.address.clone()),
+            &500_000,
+            &registry.id,
+            &None,
+            &seller_nonce,
+        );
+        assert!(client.get_offer(&offer_id).active);
+
+        // Delist the token via the admin.
+        let remove_nonce = client.get_nonce(&admin);
+        client.remove_allowed_token(&admin, &token.address, &remove_nonce);
+        assert!(!client.is_token_allowed_query(&token.address));
+
+        // Buying the open SAC offer must fail with InvalidToken.
+        let buyer = Address::generate(&env);
+        let buyer_nonce = client.get_nonce(&buyer);
+        token.set_balance(&buyer, &10_000_000);
+        let result = client.try_buy_offer(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &buyer_nonce,
+        );
+        assert_eq!(result, Err(Ok(MarketplaceError::InvalidToken)));
+
+        // Offer must still be active; no purchase was executed.
+        assert!(client.get_offer(&offer_id).active);
     }
 }
