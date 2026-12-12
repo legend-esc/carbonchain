@@ -81,10 +81,25 @@ export class AuthService {
   ) {
     const network = this.configService.get<string>(
       'STELLAR_NETWORK',
-      'TESTNET',
+      'testnet',
     );
-    this.networkPassphrase =
-      network === 'PUBLIC' ? Networks.PUBLIC : Networks.TESTNET;
+    switch (network.toUpperCase()) {
+      case 'PUBLIC':
+      case 'MAINNET':
+        this.networkPassphrase = Networks.PUBLIC;
+        break;
+      case 'FUTURENET':
+        this.networkPassphrase = Networks.FUTURENET;
+        break;
+      case 'TESTNET':
+        this.networkPassphrase = Networks.TESTNET;
+        break;
+      default:
+        throw new Error(
+          `Unknown STELLAR_NETWORK value: "${network}". ` +
+            `Accepted values: testnet, mainnet, public, futurenet.`,
+        );
+    }
     this.serverHomeDomain = this.configService.get<string>(
       'HOME_DOMAIN',
       'localhost',

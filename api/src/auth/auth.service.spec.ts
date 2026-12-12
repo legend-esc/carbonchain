@@ -396,3 +396,61 @@ describe('AuthService', () => {
     });
   });
 });
+
+/**
+ * Issue #1520 — STELLAR_NETWORK case handling in the AuthService constructor.
+ * env-validation allows lowercase ('testnet' | 'mainnet' | 'public' | 'futurenet'),
+ * and any casing must resolve to the matching Stellar network passphrase.
+ */
+describe('AuthService STELLAR_NETWORK resolution (Issue #1520)', () => {
+  const networkCases: Array<[string, string]> = [
+    ['testnet', Networks.TESTNET],
+    ['TESTNET', Networks.TESTNET],
+    ['mainnet', Networks.PUBLIC],
+    ['MAINNET', Networks.PUBLIC],
+    ['public', Networks.PUBLIC],
+    ['PUBLIC', Networks.PUBLIC],
+    ['futurenet', Networks.FUTURENET],
+    ['FUTURENET', Networks.FUTURENET],
+  ];
+
+  it.each(networkCases)(
+    'STELLAR_NETWORK=%s resolves to the matching network passphrase',
+    (input, expectedPassphrase) => {
+      const config = {
+        get: jest.fn((key: string, def?: string) => {
+          if (key === 'STELLAR_NETWORK') return input;
+          if (key === 'HOME_DOMAIN') return 'localhost';
+          return def;
+        }),
+      };
+      const service = new AuthService(
+        mockJwtService as unknown as JwtService,
+        config as unknown as ConfigService,
+        mockKeypairService as unknown as StellarKeypairService,
+        createFakeCache() as unknown as CacheService,
+      );
+      const passphrase = (service as unknown as { networkPassphrase: string })
+        .networkPassphrase;
+      expect(passphrase).toBe(expectedPassphrase);
+    },
+  );
+
+  it('rejects an unknown STELLAR_NETWORK value instead of silently defaulting to TESTNET', () => {
+    const config = {
+      get: jest.fn((key: string, def?: string) => {
+        if (key === 'STELLAR_NETWORK') return 'regtest';
+        if (key === 'HOME_DOMAIN') return 'localhost';
+        return def;
+      }),
+    };
+    expect(() => {
+      new AuthService(
+        mockJwtService as unknown as JwtService,
+        config as unknown as ConfigService,
+        mockKeypairService as unknown as StellarKeypairService,
+        createFakeCache() as unknown as CacheService,
+      );
+    }).toThrow(/Unknown STELLAR_NETWORK value/);
+  });
+});

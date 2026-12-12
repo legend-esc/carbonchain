@@ -8,7 +8,16 @@ export const envValidationSchema = Joi.object({
   JWT_SECRET: Joi.string().required().min(32),
   ORACLE_WEBHOOK_SECRET: Joi.string().required().min(16),
   STELLAR_NETWORK: Joi.string()
-    .valid('testnet', 'mainnet', 'public', 'futurenet')
+    .valid(
+      'testnet',
+      'TESTNET',
+      'mainnet',
+      'MAINNET',
+      'public',
+      'PUBLIC',
+      'futurenet',
+      'FUTURENET',
+    )
     .default('testnet'),
   STELLAR_HORIZON_URL: Joi.string().uri().required(),
   STELLAR_SOROBAN_RPC: Joi.string().uri().required(),

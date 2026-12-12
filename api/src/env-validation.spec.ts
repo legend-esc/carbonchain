@@ -95,6 +95,22 @@ describe('Environment Variable Validation (#46, #255, #923)', () => {
     expect(error).toBeUndefined();
   });
 
+  it('accepts STELLAR_NETWORK of "MAINNET" (case-insensitive)', () => {
+    const { error } = envValidationSchema.validate({
+      ...validEnv,
+      STELLAR_NETWORK: 'MAINNET',
+    });
+    expect(error).toBeUndefined();
+  });
+
+  it('accepts STELLAR_NETWORK of "PUBLIC" (case-insensitive)', () => {
+    const { error } = envValidationSchema.validate({
+      ...validEnv,
+      STELLAR_NETWORK: 'PUBLIC',
+    });
+    expect(error).toBeUndefined();
+  });
+
   it('rejects an unrecognised STELLAR_NETWORK value', () => {
     const { error } = envValidationSchema.validate({
       ...validEnv,
