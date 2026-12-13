@@ -15,6 +15,10 @@ Releases and changelog entries are automated from [Conventional Commits](https:/
 - Batch retirements publish `RetirementBatchProcessed` with a unique batch ID, successful volume, credit count, and retiree (#1271).
 - Marketplace offers support optional minimum quantities and proportional partial purchases; whole purchases deliver the listed volume and return excess escrow to the seller (#1272).
 
+### Fixed
+
+- Corrected the marketplace price history chart so higher prices appear above lower prices on the Y-axis (#1567).
+
 ### Open for contributors
 - Retirement certificate viewer (`/certificates/:id`)
 - `docker-compose.yml` for local PostgreSQL
