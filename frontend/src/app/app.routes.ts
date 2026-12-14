@@ -38,6 +38,12 @@ export const routes: Routes = [
   { path: 'projects/:id', component: ProjectDetailComponent, canActivate: [authGuard] },
   { path: 'admin', component: AdminComponent, canActivate: [authGuard, adminGuard] },
   {
+    path: 'certificates',
+    loadComponent: () =>
+      import('./certificates/certificates-list.component').then((m) => m.CertificatesListComponent),
+    canActivate: [authGuard],
+  },
+  {
     path: 'certificates/:id',
     component: CertificatesComponent,
     canActivate: [authGuard],
@@ -49,5 +55,9 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./verifier/verifier-inspection.component').then((m) => m.VerifierInspectionComponent),
     canActivate: [authGuard],
+  },
+  {
+    path: '**',
+    loadComponent: () => import('./not-found/not-found.component').then((m) => m.NotFoundComponent),
   },
 ];
