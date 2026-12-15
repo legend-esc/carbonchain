@@ -164,8 +164,7 @@ export class RetirementController {
   @ApiResponse({ status: 404, description: 'Certificate not found' })
   @UseGuards(JwtAuthGuard)
   @Throttle({ limit: 10, ttl: 60_000 })
-  @Get(':id/certificate')
-  @Get('certificates/:id/download')
+  @Get([':id/certificate', 'certificates/:id/download'])
   @Header('Content-Type', 'application/pdf')
   async downloadCertificate(
     @Param('id') certificateId: string,

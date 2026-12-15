@@ -313,4 +313,14 @@ describe('RetirementController', () => {
       ).toThrow(BadRequestException);
     });
   });
+
+  describe('downloadCertificate route metadata', () => {
+    it('registers both :id/certificate and certificates/:id/download routes', () => {
+      const paths = Reflect.getMetadata(
+        'path',
+        RetirementController.prototype.downloadCertificate,
+      );
+      expect(paths).toEqual([':id/certificate', 'certificates/:id/download']);
+    });
+  });
 });
