@@ -391,20 +391,25 @@ impl CreditRegistry {
         out
     }
 
-    /// Returns one page of verifiers. `page` is 0-indexed; `page_size` must be 1–50.
+    /// Returns one page of verifiers. `page` is 0-indexed and `page_size` must be
+    /// 1–50 (values above 50 are capped at 50). A zero `page_size` or a page
+    /// offset that would overflow returns an empty vector.
     pub fn list_verifiers_paginated(env: Env, page: u32, page_size: u32) -> Vec<Address> {
-        let page_size = if page_size == 0 || page_size > 50 {
-            50
-        } else {
-            page_size
+        let mut out: Vec<Address> = Vec::new(&env);
+        if page_size == 0 {
+            return out;
+        }
+        let page_size = page_size.min(50);
+        let Some(start) = page.checked_mul(page_size) else {
+            return out;
         };
         let all = get_verifiers(&env);
-        let start = page * page_size;
-        let mut out: Vec<Address> = Vec::new(&env);
-        let mut i = start;
-        while i < start + page_size && i < all.len() {
+        if start >= all.len() {
+            return out;
+        }
+        let end = start.saturating_add(page_size).min(all.len());
+        for i in start..end {
             out.push_back(all.get(i).unwrap());
-            i += 1;
         }
         out
     }
@@ -2218,6 +2223,23 @@ mod tests {
         client.set_min_stake(admin, &0, &nonce);
     }
 
+    fn bump_ledger_past_ttl_threshold(env: &Env) {
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + crate::storage::TTL_THRESHOLD + 1);
+    }
+
+    fn assert_instance_ttl(env: &Env, contract_id: &Address, label: &str) {
+        use soroban_sdk::testutils::storage::Instance as _;
+        env.as_contract(contract_id, || {
+            assert_eq!(
+                env.storage().instance().get_ttl(),
+                crate::storage::MIN_TTL,
+                "{} must extend instance TTL",
+                label
+            );
+        });
+    }
+
     fn submit_test_credit(
         env: &Env,
         client: &CreditRegistryClient,
@@ -2582,6 +2604,22 @@ mod tests {
         assert_eq!(p1.get(0).unwrap(), addrs.get(2).unwrap());
         let p2 = client.list_verifiers_paginated(&2, &2);
         assert_eq!(p2.len(), 1);
+    }
+
+    #[test]
+    fn test_list_verifiers_paginated_handles_invalid_bounds() {
+        let (env, client, admin, _) = setup();
+        for _ in 0..3u32 {
+            let verifier = Address::generate(&env);
+            let nonce = client.get_nonce(&admin);
+            client.register_verifier(&admin, &verifier, &nonce);
+        }
+
+        assert!(client.list_verifiers_paginated(&u32::MAX, &10).is_empty());
+        assert!(client.list_verifiers_paginated(&u32::MAX, &0).is_empty());
+        assert!(client.list_verifiers_paginated(&0, &0).is_empty());
+        assert_eq!(client.list_verifiers_paginated(&0, &100).len(), 3);
+        assert_eq!(client.list_verifiers_paginated(&1, &2).len(), 1);
     }
 
     // ── get_verifier_pending_count (issue #1075) ───────────────────────────────
@@ -3901,6 +3939,27 @@ mod tests {
         assert_eq!(result, Err(Ok(CarbonChainError::InvalidNonce)));
     }
 
+    #[test]
+    fn test_consume_nonce_saturates_window_at_u64_max() {
+        let (env, client, _, _) = setup();
+        let addr = Address::generate(&env);
+        let near_max = u64::MAX - 2;
+
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::Nonce(addr.clone()), &near_max);
+
+            assert!(!consume_nonce(&env, &addr, u64::MAX));
+            assert_eq!(get_nonce(&env, &addr), near_max);
+
+            assert!(consume_nonce(&env, &addr, u64::MAX - 1));
+            assert!(consume_nonce(&env, &addr, near_max));
+            assert_eq!(get_nonce(&env, &addr), u64::MAX);
+            assert!(!consume_nonce(&env, &addr, u64::MAX));
+        });
+    }
+
     // ── Tests for Issue #673: Empty service list grants no capabilities ────────
 
     /// Verifier configured with empty service list retains open-capability assumption
@@ -4529,6 +4588,54 @@ mod tests {
             &0u64,
         );
         assert_eq!(result, Err(Ok(CarbonChainError::ContractPaused)));
+    }
+
+    #[test]
+    fn test_all_instance_storage_writers_extend_ttl() {
+        let (env, client, _, _) = setup();
+        let addr = Address::generate(&env);
+        let session_id = BytesN::from_array(&env, &[3u8; 32]);
+        let entry = AuditLogEntry {
+            session_id,
+            credit_id: BytesN::from_array(&env, &[4u8; 32]),
+            actor: addr,
+            action: String::from_str(&env, "test"),
+            timestamp: env.ledger().timestamp(),
+        };
+
+        bump_ledger_past_ttl_threshold(&env);
+        env.as_contract(&client.address, || crate::storage::set_version(&env, 2));
+        assert_instance_ttl(&env, &client.address, "set_version");
+
+        bump_ledger_past_ttl_threshold(&env);
+        env.as_contract(&client.address, || set_next_verifier_id(&env, 7));
+        assert_instance_ttl(&env, &client.address, "set_next_verifier_id");
+
+        bump_ledger_past_ttl_threshold(&env);
+        env.as_contract(&client.address, || {
+            consume_session_count(&env);
+        });
+        assert_instance_ttl(&env, &client.address, "consume_session_count");
+
+        bump_ledger_past_ttl_threshold(&env);
+        env.as_contract(&client.address, || {
+            append_audit_log(&env, &entry);
+        });
+        assert_instance_ttl(&env, &client.address, "append_audit_log");
+
+        bump_ledger_past_ttl_threshold(&env);
+        env.as_contract(&client.address, || increment_total_credits(&env));
+        assert_instance_ttl(&env, &client.address, "increment_total_credits");
+
+        bump_ledger_past_ttl_threshold(&env);
+        env.as_contract(&client.address, || set_min_stake(&env, 123));
+        assert_instance_ttl(&env, &client.address, "set_min_stake");
+
+        bump_ledger_past_ttl_threshold(&env);
+        env.as_contract(&client.address, || {
+            crate::storage::set_max_vintage_age(&env, 20);
+        });
+        assert_instance_ttl(&env, &client.address, "set_max_vintage_age");
     }
 
     /// set_required_approvals is called by initialize; verify it extends TTL and the

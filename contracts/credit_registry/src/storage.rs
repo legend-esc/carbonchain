@@ -11,6 +11,7 @@ pub const TTL_THRESHOLD: u32 = MIN_TTL / 2;
 
 pub fn set_version(env: &Env, version: u32) {
     env.storage().instance().set(&DataKey::Version, &version);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 pub fn get_version(env: &Env) -> u32 {
@@ -83,6 +84,7 @@ pub fn get_next_verifier_id(env: &Env) -> u32 {
 
 pub fn set_next_verifier_id(env: &Env, id: u32) {
     env.storage().instance().set(&DataKey::NextVerifierId, &id);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 /// Append a credit id to the per-project index.
@@ -192,7 +194,7 @@ pub const NONCE_WINDOW: u64 = 16;
 pub fn consume_nonce(env: &Env, addr: &Address, submitted: u64) -> bool {
     let current = get_nonce(env, addr);
     // Reject nonces that are behind the window or beyond it.
-    if submitted < current || submitted >= current + NONCE_WINDOW {
+    if submitted < current || submitted >= current.saturating_add(NONCE_WINDOW) {
         return false;
     }
     let offset = (submitted - current) as u32; // 0..NONCE_WINDOW-1
@@ -210,7 +212,7 @@ pub fn consume_nonce(env: &Env, addr: &Address, submitted: u64) -> bool {
     while (advance as u64) < NONCE_WINDOW && (bitmap & (1u64 << advance)) != 0 {
         advance += 1;
     }
-    let new_current = current + advance as u64;
+    let new_current = current.saturating_add(advance as u64);
     bitmap >>= advance;
     let key = DataKey::Nonce(addr.clone());
     env.storage().persistent().set(&key, &new_current);
@@ -425,6 +427,7 @@ pub fn consume_session_count(env: &Env) -> u64 {
     env.storage()
         .instance()
         .set(&DataKey::SessionCount, &(count + 1));
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
     count
 }
 
@@ -443,6 +446,7 @@ pub fn append_audit_log(env: &Env, entry: &AuditLogEntry) -> BytesN<32> {
     env.storage()
         .instance()
         .set(&DataKey::AuditLogCount, &(count + 1));
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
     log_id
 }
 
@@ -595,6 +599,7 @@ pub fn increment_total_credits(env: &Env) {
     env.storage()
         .instance()
         .set(&DataKey::TotalCredits, &(count + 1));
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 // ── Verifier services ─────────────────────────────────────────────────────────
@@ -663,6 +668,7 @@ pub fn get_min_stake(env: &Env) -> i128 {
 
 pub fn set_min_stake(env: &Env, amount: i128) {
     env.storage().instance().set(&DataKey::MinStake, &amount);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 pub fn get_verifier_stake(env: &Env, verifier: &Address) -> i128 {
@@ -805,4 +811,5 @@ pub fn set_max_vintage_age(env: &Env, years: u32) {
     env.storage()
         .instance()
         .set(&DataKey::MaxVintageAge, &years);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
