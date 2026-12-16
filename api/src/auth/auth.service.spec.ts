@@ -55,11 +55,34 @@ function createFakeCache() {
     });
   });
 
+  const getDel = jest.fn(async <T>(key: string): Promise<T | null> => {
+    const value = await get<T>(key);
+    store.delete(key);
+    return value;
+  });
+
+  const incrWithExpire = jest.fn(
+    async (key: string, ttlSeconds: number): Promise<number> => {
+      const entry = store.get(key);
+      const now = Math.floor(Date.now() / 1000);
+      const current =
+        entry && !(entry.expiry && now > entry.expiry)
+          ? (entry.value as number)
+          : 0;
+      const next = current + 1;
+      store.set(key, {
+        value: next,
+        expiry: now + ttlSeconds,
+      });
+      return next;
+    },
+  );
+
   const clear = (): void => {
     store.clear();
   };
 
-  return { set, get, del, clear, mget };
+  return { set, get, del, clear, mget, getDel, incrWithExpire };
 }
 
 type FakeCache = ReturnType<typeof createFakeCache>;
@@ -384,6 +407,21 @@ describe('AuthService', () => {
       await expect(
         service.rotateRefreshToken(first.refresh_token),
       ).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  // === Atomic lockout counter — Issue #1522
+
+  describe('recordFailedAttempt concurrency', () => {
+    it('atomically increments the counter under concurrent attempts', async () => {
+      const account = 'GATOMIC';
+      await Promise.all(
+        Array.from({ length: 10 }, () => service.recordFailedAttempt(account)),
+      );
+
+      expect(await cache.get<number>(`auth:failed:${account}`)).toBe(10);
+      expect(await cache.get<boolean>(`auth:lock:${account}`)).toBe(true);
+      expect(cache.incrWithExpire).toHaveBeenCalledTimes(10);
     });
   });
 
