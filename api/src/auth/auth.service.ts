@@ -30,8 +30,14 @@ const REFRESH_FAMILY_PREFIX = 'auth:refresh:family:';
 const REFRESH_TOKEN_PREFIX = 'auth:refresh:token:';
 /** Issue #1290 — Consumed token marker: `auth:consumed:<tokenId>` → true (marks token as used) */
 const CONSUMED_TOKEN_PREFIX = 'auth:consumed:';
-/** Issue #1173 — Session metadata: `auth:session:<familyId>` → SessionRecord */
+/**
+ * Issue #1173 — Session metadata.
+ * Issue #1521 — indexed per account: `auth:session:<account>:<familyId>`
+ * → SessionRecord, so listing sessions never scans other users' keys.
+ */
 const SESSION_PREFIX = 'auth:session:';
+const sessionKeyFor = (account: string, familyId: string): string =>
+  `${SESSION_PREFIX}${account}:${familyId}`;
 /** Issue #1174 — Failed auth attempt counter: `auth:failed:<account>` → number */
 const FAILED_ATTEMPTS_PREFIX = 'auth:failed:';
 /** Issue #1174 — Account lock marker: `auth:lock:<account>` → true */
@@ -325,7 +331,7 @@ export class AuthService {
 
     // Issue #1173 — persist session metadata for the family. On rotation,
     // preserve createdAt and refresh lastUsedAt; on first issue, set both.
-    const sessionKey = `${SESSION_PREFIX}${resolvedFamilyId}`;
+    const sessionKey = sessionKeyFor(account, resolvedFamilyId);
     const now = Date.now();
     const existing = await this.cache.get<SessionRecord>(sessionKey);
     const session: SessionRecord = {
@@ -406,7 +412,7 @@ export class AuthService {
     await this.cache.del(tokenKey);
 
     // Issue #1173 — bump lastUsedAt on the session record before rotating.
-    const sessionKey = `${SESSION_PREFIX}${familyId}`;
+    const sessionKey = sessionKeyFor(account, familyId);
     const existingSession = await this.cache.get<SessionRecord>(sessionKey);
     if (existingSession) {
       const updated: SessionRecord = {
@@ -470,18 +476,18 @@ export class AuthService {
    * Results are sorted by `lastUsedAt` descending (most recent first).
    */
   async getActiveSessions(account: string): Promise<SessionRecord[]> {
-    const keys = await this.cache.scanKeys(`${SESSION_PREFIX}*`);
+    // Issue #1521 — only scan this account's key namespace, then fetch all
+    // matching records in a single MGET instead of N sequential GETs.
+    const keys = await this.cache.scanKeys(`${SESSION_PREFIX}${account}:*`);
     if (!keys || keys.length === 0) {
       return [];
     }
 
-    const sessions: SessionRecord[] = [];
-    for (const key of keys) {
-      const record = await this.cache.get<SessionRecord>(key);
-      if (record && record.account === account) {
-        sessions.push(record);
-      }
-    }
+    const records = await this.cache.mget<SessionRecord>(keys);
+    const sessions = records.filter(
+      (record): record is SessionRecord =>
+        record !== null && record.account === account,
+    );
 
     return sessions.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
   }
@@ -492,7 +498,7 @@ export class AuthService {
    * a different account.
    */
   async revokeSession(account: string, familyId: string): Promise<void> {
-    const sessionKey = `${SESSION_PREFIX}${familyId}`;
+    const sessionKey = sessionKeyFor(account, familyId);
     const session = await this.cache.get<SessionRecord>(sessionKey);
 
     if (!session) {
