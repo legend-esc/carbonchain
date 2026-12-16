@@ -17,6 +17,10 @@ async function bootstrap() {
   app.useLogger(new PinoNestLogger());
   app.flushLogs();
 
+  // #1515 — run OnModuleDestroy hooks (webhook intervals, DB/Redis pools) on
+  // SIGTERM/SIGINT so in-flight work and connections are torn down gracefully.
+  app.enableShutdownHooks();
+
   // #45 — security headers
   app.use(helmet());
 
