@@ -7,10 +7,11 @@ process.env.ADMIN_SECRET_KEY ??=
 process.env.DATABASE_URL ??=
   'postgresql://postgres:postgres@localhost:5432/carbonchain';
 process.env.JWT_SECRET ??= 'test-jwt-secret-with-enough-length-for-validation';
-process.env.CREDIT_REGISTRY_CONTRACT_ID ??=
-  'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
-process.env.RETIREMENT_CONTRACT_ID ??=
-  'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
+const TEST_CONTRACT_ID = 'C' + 'A'.repeat(55);
+process.env.CREDIT_REGISTRY_CONTRACT_ID ??= TEST_CONTRACT_ID;
+process.env.MARKETPLACE_CONTRACT_ID ??= TEST_CONTRACT_ID;
+process.env.RETIREMENT_CONTRACT_ID ??= TEST_CONTRACT_ID;
+process.env.MRV_ORACLE_CONTRACT_ID ??= TEST_CONTRACT_ID;
 process.env.IPFS_API_KEY ??= 'test-ipfs-api-key';
 process.env.IPFS_SECRET_KEY ??= 'test-ipfs-secret-key';
 process.env.STELLAR_NETWORK ??= 'testnet';

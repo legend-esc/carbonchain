@@ -39,7 +39,8 @@ import { GraphqlModule } from './graphql/graphql.module';
       isGlobal: true,
       validationSchema: envValidationSchema,
       validationOptions: {
-        abortEarly: true,
+        // #1516 — report every missing/invalid variable, not just the first.
+        abortEarly: false,
       },
     }),
     // TypeORM — async config so DATABASE_URL is read after ConfigModule loads
