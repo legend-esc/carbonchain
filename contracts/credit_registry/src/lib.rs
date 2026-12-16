@@ -96,6 +96,12 @@ fn validate_vintage_age(env: &Env, vintage_year: u32) -> Result<(), CarbonChainE
     Ok(())
 }
 
+fn is_terminal_credit_status(status: CreditStatus) -> bool {
+    status == CreditStatus::Retired
+        || status == CreditStatus::Disputed
+        || status == CreditStatus::Expired
+}
+
 /// Issue #1281: Methodology-specific validation rules
 /// Each methodology has distinct mandatory metadata requirements
 fn validate_methodology_requirements(
@@ -1458,11 +1464,7 @@ impl CreditRegistry {
         let mut owned: Vec<BytesN<32>> = Vec::new(&env);
         for id in all.iter() {
             if let Some(credit) = get_credit(&env, &id) {
-                if credit.owner == owner
-                    && credit.status != CreditStatus::Retired
-                    && credit.status != CreditStatus::Disputed
-                    && credit.status != CreditStatus::Expired
-                {
+                if credit.owner == owner && !is_terminal_credit_status(credit.status) {
                     owned.push_back(id);
                 }
             }
@@ -1517,7 +1519,7 @@ impl CreditRegistry {
         let mut owned: Vec<BytesN<32>> = Vec::new(&env);
         for id in all.iter() {
             if let Some(credit) = get_credit(&env, &id) {
-                if credit.owner == owner {
+                if credit.owner == owner && !is_terminal_credit_status(credit.status) {
                     owned.push_back(id);
                 }
             }
@@ -2919,6 +2921,87 @@ mod tests {
         let recipient_page = client.get_credits_by_owner_paginated(&recipient, &0, &10);
         assert_eq!(recipient_page.len(), 1);
         assert_eq!(recipient_page.get(0).unwrap(), id);
+    }
+
+    #[test]
+    fn test_get_credits_by_owner_paginated_excludes_terminal_statuses() {
+        let (env, client, admin, verifier) = setup();
+        let verifier_nonce = client.get_nonce(&admin);
+        client.register_verifier(&admin, &verifier, &verifier_nonce);
+        let issuer = Address::generate(&env);
+        client.register_issuer(&admin, &issuer, &client.get_nonce(&admin));
+        client.register_methodology(
+            &admin,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "Verified Carbon Standard"),
+            &client.get_nonce(&admin),
+        );
+        client.register_project(
+            &admin,
+            &String::from_str(&env, "PROJ-STATUS"),
+            &String::from_str(&env, "Status Project"),
+            &String::from_str(&env, "Project with mixed statuses"),
+            &String::from_str(&env, "NG"),
+        );
+
+        let mut ids = soroban_sdk::Vec::new(&env);
+        for year in 2020u32..2026u32 {
+            let nonce = client.get_nonce(&issuer);
+            let id = client.submit_credit(
+                &issuer,
+                &String::from_str(&env, "PROJ-STATUS"),
+                &year,
+                &String::from_str(&env, "VCS"),
+                &String::from_str(&env, "NG"),
+                &1_000_000,
+                &String::from_str(&env, "bafybeistatus"),
+                &nonce,
+            );
+            ids.push_back(id);
+        }
+
+        for index in 0..ids.len() {
+            let id = ids.get(index).unwrap();
+            let nonce = client.get_nonce(&verifier);
+            client.approve_and_mint(&verifier, &id, &nonce);
+        }
+
+        client.mark_retired(&ids.get(1).unwrap());
+        client.dispute_credit(
+            &verifier,
+            &ids.get(3).unwrap(),
+            &String::from_str(&env, "bafybeidispute"),
+        );
+        client.expire_credit(&admin, &ids.get(4).unwrap());
+
+        let mut expected = soroban_sdk::Vec::new(&env);
+        expected.push_back(ids.get(0).unwrap());
+        expected.push_back(ids.get(2).unwrap());
+        expected.push_back(ids.get(5).unwrap());
+        assert_eq!(client.list_credits_by_owner(&issuer), expected);
+        assert_eq!(client.list_credits_by_owner_history(&issuer).len(), 6);
+
+        let page0 = client.get_credits_by_owner_paginated(&issuer, &0, &2);
+        assert_eq!(page0.len(), 2);
+        assert_eq!(page0.get(0).unwrap(), ids.get(0).unwrap());
+        assert_eq!(page0.get(1).unwrap(), ids.get(2).unwrap());
+
+        let page1 = client.get_credits_by_owner_paginated(&issuer, &1, &2);
+        assert_eq!(page1.len(), 2);
+        assert_eq!(page1.get(0).unwrap(), ids.get(2).unwrap());
+        assert_eq!(page1.get(1).unwrap(), ids.get(5).unwrap());
+
+        let page2 = client.get_credits_by_owner_paginated(&issuer, &2, &2);
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2.get(0).unwrap(), ids.get(5).unwrap());
+
+        let past_end = client.get_credits_by_owner_paginated(&issuer, &3, &2);
+        assert_eq!(past_end.len(), 0);
+
+        let max_offset = client.get_credits_by_owner_paginated(&issuer, &u32::MAX, &100);
+        assert_eq!(max_offset.len(), 0);
+        let near_max_offset = client.get_credits_by_owner_paginated(&issuer, &(u32::MAX - 1), &100);
+        assert_eq!(near_max_offset.len(), 0);
     }
 
     #[test]
