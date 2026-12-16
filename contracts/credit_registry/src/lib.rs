@@ -21,6 +21,8 @@ pub const UNITS_PER_TONNE: i128 = 1_000_000;
 pub const MIN_CREDIT_UNIT: i128 = 100_000;
 /// High-volume threshold: 10,000 tonnes (requires 2 verifier approvals)
 pub const HIGH_VOLUME_THRESHOLD: i128 = 10_000 * UNITS_PER_TONNE;
+/// Maximum developer royalty in basis points (10%).
+pub const MAX_DEVELOPER_ROYALTY_BPS: u32 = 1_000;
 
 pub mod approvals_bitmap;
 pub mod errors;
@@ -756,6 +758,7 @@ impl CreditRegistry {
     /// Stores the credit with [`CreditStatus::Pending`] and returns its deterministic ID
     /// (SHA-256 of `project_id || internal_nonce`). The credit cannot be traded or retired
     /// until a registered verifier calls [`approve_and_mint`].
+    /// Use [`submit_credit_with_royalty`] to configure a developer royalty on the credit.
     ///
     /// `tonnes` is expressed in kg units (1 tonne = 1 000 000). Valid range: `1..=1_000_000_000_000_000`.
     ///
@@ -777,6 +780,79 @@ impl CreditRegistry {
         ipfs_hash: String,
         nonce: u64,
     ) -> Result<BytesN<32>, CarbonChainError> {
+        Self::submit_credit_internal(
+            env,
+            issuer,
+            project_id,
+            vintage_year,
+            methodology,
+            geography,
+            tonnes,
+            ipfs_hash,
+            None,
+            0,
+            nonce,
+        )
+    }
+
+    /// Submit a new carbon credit with a developer royalty configuration.
+    ///
+    /// `developer_royalty_bps` is expressed in basis points and capped at
+    /// [`MAX_DEVELOPER_ROYALTY_BPS`] (1,000 bps = 10%). When the royalty is
+    /// positive, `developer_address` must be provided. A zero royalty with no
+    /// address behaves like [`submit_credit`].
+    ///
+    /// # Errors
+    /// - [`CarbonChainError::InvalidMetadata`] — `developer_royalty_bps` exceeds
+    ///   [`MAX_DEVELOPER_ROYALTY_BPS`], or a positive royalty has no developer address.
+    /// - All errors from [`submit_credit`].
+    pub fn submit_credit_with_royalty(
+        env: Env,
+        issuer: Address,
+        project_id: String,
+        vintage_year: u32,
+        methodology: String,
+        geography: String,
+        tonnes: i128,
+        ipfs_hash: String,
+        developer_address: Option<Address>,
+        developer_royalty_bps: u32,
+        nonce: u64,
+    ) -> Result<BytesN<32>, CarbonChainError> {
+        Self::submit_credit_internal(
+            env,
+            issuer,
+            project_id,
+            vintage_year,
+            methodology,
+            geography,
+            tonnes,
+            ipfs_hash,
+            developer_address,
+            developer_royalty_bps,
+            nonce,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_credit_internal(
+        env: Env,
+        issuer: Address,
+        project_id: String,
+        vintage_year: u32,
+        methodology: String,
+        geography: String,
+        tonnes: i128,
+        ipfs_hash: String,
+        developer_address: Option<Address>,
+        developer_royalty_bps: u32,
+        nonce: u64,
+    ) -> Result<BytesN<32>, CarbonChainError> {
+        if developer_royalty_bps > MAX_DEVELOPER_ROYALTY_BPS
+            || (developer_royalty_bps > 0 && developer_address.is_none())
+        {
+            return Err(CarbonChainError::InvalidMetadata);
+        }
         if !has_admin(&env) {
             return Err(CarbonChainError::NotInitialized);
         }
@@ -870,8 +946,8 @@ impl CreditRegistry {
             ipfs_hash,
             status: CreditStatus::Pending,
             issued_at: env.ledger().timestamp(),
-            developer_address: None,
-            developer_royalty_bps: 0,
+            developer_address,
+            developer_royalty_bps,
         };
 
         set_credit(&env, &id, &metadata);
@@ -4631,6 +4707,152 @@ mod tests {
         // And the credit must be retrievable
         let credit = client.get_credit(&id);
         assert_eq!(credit.issuer, issuer);
+    }
+
+    #[test]
+    fn test_submit_credit_with_royalty_configures_developer_royalty() {
+        let (env, client, admin, _) = setup();
+        let issuer = Address::generate(&env);
+        let developer = Address::generate(&env);
+
+        let n0 = client.get_nonce(&admin);
+        client.register_issuer(&admin, &issuer, &n0);
+        let n1 = client.get_nonce(&admin);
+        client.register_methodology(
+            &admin,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "Verified Carbon Standard"),
+            &n1,
+        );
+        client.register_project(
+            &admin,
+            &String::from_str(&env, "PROJ-ROYALTY"),
+            &String::from_str(&env, "Royalty Project"),
+            &String::from_str(&env, "Desc"),
+            &String::from_str(&env, "NG"),
+        );
+
+        let nonce = client.get_nonce(&issuer);
+        let credit_id = client.submit_credit_with_royalty(
+            &issuer,
+            &String::from_str(&env, "PROJ-ROYALTY"),
+            &2024,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeiroyalty"),
+            &Some(developer.clone()),
+            &500,
+            &nonce,
+        );
+
+        let credit = client.get_credit(&credit_id);
+        assert_eq!(credit.developer_address, Some(developer.clone()));
+        assert_eq!(credit.developer_royalty_bps, 500);
+        assert_eq!(
+            client.get_developer_royalty(&credit_id),
+            Some((developer.clone(), 500))
+        );
+
+        let max_nonce = client.get_nonce(&issuer);
+        let max_credit_id = client.submit_credit_with_royalty(
+            &issuer,
+            &String::from_str(&env, "PROJ-ROYALTY"),
+            &2023,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeiroyaltymax"),
+            &Some(developer.clone()),
+            &MAX_DEVELOPER_ROYALTY_BPS,
+            &max_nonce,
+        );
+        assert_eq!(
+            client.get_developer_royalty(&max_credit_id),
+            Some((developer.clone(), MAX_DEVELOPER_ROYALTY_BPS))
+        );
+
+        let plain_nonce = client.get_nonce(&issuer);
+        let plain_credit_id = client.submit_credit(
+            &issuer,
+            &String::from_str(&env, "PROJ-ROYALTY"),
+            &2022,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeiplain"),
+            &plain_nonce,
+        );
+        assert_eq!(client.get_developer_royalty(&plain_credit_id), None);
+    }
+
+    #[test]
+    fn test_submit_credit_with_royalty_rejects_invalid_config() {
+        let (env, client, admin, _) = setup();
+        let issuer = Address::generate(&env);
+        let developer = Address::generate(&env);
+
+        let n0 = client.get_nonce(&admin);
+        client.register_issuer(&admin, &issuer, &n0);
+        let n1 = client.get_nonce(&admin);
+        client.register_methodology(
+            &admin,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "Verified Carbon Standard"),
+            &n1,
+        );
+        client.register_project(
+            &admin,
+            &String::from_str(&env, "PROJ-ROYALTY-ERR"),
+            &String::from_str(&env, "Royalty Error Project"),
+            &String::from_str(&env, "Desc"),
+            &String::from_str(&env, "NG"),
+        );
+
+        let nonce = client.get_nonce(&issuer);
+        let above_max = client.try_submit_credit_with_royalty(
+            &issuer,
+            &String::from_str(&env, "PROJ-ROYALTY-ERR"),
+            &2024,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeibadroyalty"),
+            &Some(developer.clone()),
+            &(MAX_DEVELOPER_ROYALTY_BPS + 1),
+            &nonce,
+        );
+        assert_eq!(above_max, Err(Ok(CarbonChainError::InvalidMetadata)));
+        assert_eq!(client.get_nonce(&issuer), nonce);
+
+        let missing_address = client.try_submit_credit_with_royalty(
+            &issuer,
+            &String::from_str(&env, "PROJ-ROYALTY-ERR"),
+            &2024,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeimissingaddr"),
+            &None::<Address>,
+            &1,
+            &nonce,
+        );
+        assert_eq!(missing_address, Err(Ok(CarbonChainError::InvalidMetadata)));
+        assert_eq!(client.get_nonce(&issuer), nonce);
+
+        let zero_royalty = client.submit_credit_with_royalty(
+            &issuer,
+            &String::from_str(&env, "PROJ-ROYALTY-ERR"),
+            &2024,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeizeroroyalty"),
+            &None::<Address>,
+            &0,
+            &nonce,
+        );
+        assert_eq!(client.get_developer_royalty(&zero_royalty), None);
     }
 
     #[test]
