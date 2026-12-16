@@ -386,16 +386,31 @@ pub fn get_session(env: &Env, session_id: &BytesN<32>) -> Option<Session> {
 }
 
 pub fn get_session_op_count(env: &Env, session_id: &BytesN<32>) -> u64 {
-    env.storage()
+    let session_count = get_session(env, session_id)
+        .map(|session| session.operation_count)
+        .unwrap_or(0u64);
+    let legacy_count = env
+        .storage()
         .persistent()
         .get(&DataKey::SessionOpCount(session_id.clone()))
-        .unwrap_or(0u64)
+        .unwrap_or(0u64);
+    session_count.max(legacy_count)
 }
 
 pub fn increment_session_op_count(env: &Env, session_id: &BytesN<32>) {
-    let count = get_session_op_count(env, session_id);
+    let Some(mut session) = get_session(env, session_id) else {
+        return;
+    };
+    let legacy_count = env
+        .storage()
+        .persistent()
+        .get(&DataKey::SessionOpCount(session_id.clone()))
+        .unwrap_or(0u64);
+    let count = session.operation_count.max(legacy_count).saturating_add(1);
+    session.operation_count = count;
+    set_session(env, session_id, &session);
     let key = DataKey::SessionOpCount(session_id.clone());
-    env.storage().persistent().set(&key, &(count + 1));
+    env.storage().persistent().set(&key, &count);
     env.storage()
         .persistent()
         .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);

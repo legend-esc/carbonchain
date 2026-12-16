@@ -34,12 +34,12 @@ pub mod types;
 use crate::approvals_bitmap::{clear_approvals, count_approvals, has_approved, mark_approved};
 use crate::errors::CarbonChainError;
 use crate::events::{
-    AdminTransferAccepted, AdminTransferCancelled, AdminTransferProposed, ContractInitialized,
-    ContractPaused, ContractUnpaused, ContractUpgraded, CreditDisputed, CreditExpired,
-    CreditFlagged, CreditMinted, CreditSplit, CreditSubmitted, CreditTransferred, CreditsMerged,
-    DisputeResolved, FlagResolved, ProjectRegistered, RetirementContractUpdated, SessionNew,
-    StakeDeposited, StakeWithdrawn, UnbondingInitiated, VerifierRegistered, VerifierRemoved,
-    VerifierServicesConfigured, VerifierSlashed,
+    AdminTransferAccepted, AdminTransferCancelled, AdminTransferProposed, AuditLogRecorded,
+    ContractInitialized, ContractPaused, ContractUnpaused, ContractUpgraded, CreditDisputed,
+    CreditExpired, CreditFlagged, CreditMinted, CreditSplit, CreditSubmitted, CreditTransferred,
+    CreditsMerged, DisputeResolved, FlagResolved, ProjectRegistered, RetirementContractUpdated,
+    SessionNew, StakeDeposited, StakeWithdrawn, UnbondingInitiated, VerifierRegistered,
+    VerifierRemoved, VerifierServicesConfigured, VerifierSlashed,
 };
 use crate::migrations::{run_migrations, CURRENT_VERSION};
 use crate::storage::{
@@ -2097,10 +2097,13 @@ impl CreditRegistry {
     }
 
     /// Submit a credit within an existing session. Records an audit log entry and
-    /// increments the session operation count.
+    /// increments the session operation count. The session may only be used by
+    /// its initiator, and an [`AuditLogRecorded`] event exposes the generated
+    /// `log_id` for off-chain discovery via [`get_audit_log`].
     ///
     /// # Errors
     /// - [`CarbonChainError::SessionNotFound`] — no session exists for `session_id`.
+    /// - [`CarbonChainError::Unauthorized`] — `issuer` is not the session initiator.
     /// - All errors from [`submit_credit`].
     pub fn submit_credit_with_session(
         env: Env,
@@ -2114,8 +2117,11 @@ impl CreditRegistry {
         ipfs_hash: String,
         nonce: u64,
     ) -> Result<BytesN<32>, CarbonChainError> {
-        // Verify session exists.
-        get_session(&env, &session_id).ok_or(CarbonChainError::SessionNotFound)?;
+        // Verify the session exists and belongs to the submitting issuer.
+        let session = get_session(&env, &session_id).ok_or(CarbonChainError::SessionNotFound)?;
+        if session.initiator != issuer {
+            return Err(CarbonChainError::Unauthorized);
+        }
 
         // Delegate to the standard submit_credit logic.
         let credit_id = Self::submit_credit(
@@ -2138,8 +2144,15 @@ impl CreditRegistry {
             action: String::from_str(&env, "submit_credit"),
             timestamp: env.ledger().timestamp(),
         };
-        append_audit_log(&env, &entry);
+        let log_id = append_audit_log(&env, &entry);
         increment_session_op_count(&env, &session_id);
+        AuditLogRecorded {
+            session_id: entry.session_id.clone(),
+            log_id,
+            credit_id: credit_id.clone(),
+            actor: entry.actor.clone(),
+        }
+        .publish(&env);
 
         Ok(credit_id)
     }
@@ -2238,6 +2251,63 @@ mod tests {
                 label
             );
         });
+    }
+
+    fn audit_log_id_from_events(
+        env: &Env,
+        expected_session_id: &BytesN<32>,
+        expected_credit_id: &BytesN<32>,
+        expected_actor: &Address,
+    ) -> BytesN<32> {
+        use soroban_sdk::xdr::ContractEventBody;
+        use soroban_sdk::{Map, TryFromVal};
+
+        for raw in env.events().all().events() {
+            let ContractEventBody::V0(body) = &raw.body;
+            let Some(first_topic) = body.topics.first() else {
+                continue;
+            };
+            let Ok(topic) = Symbol::try_from_val(env, first_topic) else {
+                continue;
+            };
+            if topic != Symbol::new(env, "audit_log_recorded") {
+                continue;
+            }
+            let Ok(data) = Map::<Symbol, soroban_sdk::Val>::try_from_val(env, &body.data) else {
+                continue;
+            };
+            let Some(session_val) = data.get(Symbol::new(env, "session_id")) else {
+                continue;
+            };
+            let Some(log_val) = data.get(Symbol::new(env, "log_id")) else {
+                continue;
+            };
+            let Some(credit_val) = data.get(Symbol::new(env, "credit_id")) else {
+                continue;
+            };
+            let Some(actor_val) = data.get(Symbol::new(env, "actor")) else {
+                continue;
+            };
+            let Ok(session_id) = BytesN::<32>::try_from_val(env, &session_val) else {
+                continue;
+            };
+            let Ok(log_id) = BytesN::<32>::try_from_val(env, &log_val) else {
+                continue;
+            };
+            let Ok(credit_id) = BytesN::<32>::try_from_val(env, &credit_val) else {
+                continue;
+            };
+            let Ok(actor) = Address::try_from_val(env, &actor_val) else {
+                continue;
+            };
+            if &session_id == expected_session_id
+                && &credit_id == expected_credit_id
+                && &actor == expected_actor
+            {
+                return log_id;
+            }
+        }
+        panic!("AuditLogRecorded event was not emitted with expected fields");
     }
 
     fn submit_test_credit(
@@ -4093,6 +4163,117 @@ mod tests {
     }
 
     #[test]
+    fn test_submit_credit_with_session_rejects_mismatched_initiator() {
+        let (env, client, admin, _) = setup();
+        let issuer = Address::generate(&env);
+        let other = Address::generate(&env);
+
+        let n0 = client.get_nonce(&admin);
+        client.register_issuer(&admin, &issuer, &n0);
+        let n1 = client.get_nonce(&admin);
+        client.register_methodology(
+            &admin,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "Verified Carbon Standard"),
+            &n1,
+        );
+        client.register_project(
+            &admin,
+            &String::from_str(&env, "PROJ-SESSION"),
+            &String::from_str(&env, "Session Test"),
+            &String::from_str(&env, "Desc"),
+            &String::from_str(&env, "NG"),
+        );
+
+        let session_id = client.create_session(&issuer);
+        let other_nonce = client.get_nonce(&other);
+        let result = client.try_submit_credit_with_session(
+            &session_id,
+            &other,
+            &String::from_str(&env, "PROJ-SESSION"),
+            &2024,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeisession"),
+            &other_nonce,
+        );
+
+        assert_eq!(result, Err(Ok(CarbonChainError::Unauthorized)));
+        assert_eq!(client.get_nonce(&other), other_nonce);
+        assert_eq!(client.get_session_operation_count(&session_id), 0);
+        env.as_contract(&client.address, || {
+            let session = get_session(&env, &session_id).unwrap();
+            assert_eq!(session.operation_count, 0);
+        });
+    }
+
+    #[test]
+    fn test_audit_log_recorded_event_exposes_log_id_and_syncs_session_count() {
+        let (env, client, admin, _) = setup();
+        let issuer = Address::generate(&env);
+
+        let n0 = client.get_nonce(&admin);
+        client.register_issuer(&admin, &issuer, &n0);
+        let n1 = client.get_nonce(&admin);
+        client.register_methodology(
+            &admin,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "Verified Carbon Standard"),
+            &n1,
+        );
+        client.register_project(
+            &admin,
+            &String::from_str(&env, "PROJ-EVENT"),
+            &String::from_str(&env, "Audit Event Test"),
+            &String::from_str(&env, "Desc"),
+            &String::from_str(&env, "NG"),
+        );
+
+        let session_id = client.create_session(&issuer);
+        let first_nonce = client.get_nonce(&issuer);
+        let first_credit_id = client.submit_credit_with_session(
+            &session_id,
+            &issuer,
+            &String::from_str(&env, "PROJ-EVENT"),
+            &2024,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeievent1"),
+            &first_nonce,
+        );
+        let first_log_id = audit_log_id_from_events(&env, &session_id, &first_credit_id, &issuer);
+        let first_entry = client.get_audit_log(&issuer, &first_log_id);
+        assert_eq!(first_entry.session_id, session_id);
+        assert_eq!(first_entry.credit_id, first_credit_id);
+        assert_eq!(first_entry.actor, issuer);
+
+        let second_nonce = client.get_nonce(&issuer);
+        let second_credit_id = client.submit_credit_with_session(
+            &session_id,
+            &issuer,
+            &String::from_str(&env, "PROJ-EVENT"),
+            &2023,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybeievent2"),
+            &second_nonce,
+        );
+        let second_log_id = audit_log_id_from_events(&env, &session_id, &second_credit_id, &issuer);
+        assert_ne!(first_log_id, second_log_id);
+        let second_entry = client.get_audit_log(&issuer, &second_log_id);
+        assert_eq!(second_entry.credit_id, second_credit_id);
+
+        assert_eq!(client.get_session_operation_count(&session_id), 2);
+        env.as_contract(&client.address, || {
+            let session = get_session(&env, &session_id).unwrap();
+            assert_eq!(session.operation_count, 2);
+        });
+    }
+
+    #[test]
     fn test_all_error_codes_within_documented_band() {
         const MIN: u32 = 100;
         const MAX: u32 = 132;
@@ -5186,9 +5367,8 @@ mod tests {
 
         let credit_id = mint_active_credit(&env, &client, &admin, &verifier, &issuer, "PROJ-A1");
 
-        // Create a session
-        let initiator = Address::generate(&env);
-        let session_id = client.create_session(&initiator);
+        // Create a session owned by the submitting issuer.
+        let session_id = client.create_session(&issuer);
 
         // Record some audit log entries via submit_credit_with_session
         let inonce = client.get_nonce(&issuer);
@@ -5211,7 +5391,7 @@ mod tests {
 
         // Create a second session — its ID must differ from the first even after
         // audit log entries have been appended.
-        let sid2 = client.create_session(&initiator);
+        let sid2 = client.create_session(&issuer);
         assert_ne!(
             session_id, sid2,
             "session IDs must remain unique after audit log writes"

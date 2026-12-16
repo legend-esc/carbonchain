@@ -128,6 +128,15 @@ pub struct SessionNew {
 
 #[contractevent]
 #[derive(Clone)]
+pub struct AuditLogRecorded {
+    pub session_id: BytesN<32>,
+    pub log_id: BytesN<32>,
+    pub credit_id: BytesN<32>,
+    pub actor: Address,
+}
+
+#[contractevent]
+#[derive(Clone)]
 pub struct BatchRetired {
     pub buyer: Address,
     pub count: u32,
