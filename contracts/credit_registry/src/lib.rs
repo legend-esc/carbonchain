@@ -62,7 +62,7 @@ use crate::storage::{
     set_min_stake, set_next_verifier_id, set_paused, set_required_approvals,
     set_retirement_contract, set_session, set_unbonding_request, set_verifier_id,
     set_verifier_services, set_verifier_stake, set_verifier_stake_token, set_verifiers,
-    verifier_has_credit_approval, SLASH_PERCENT, UNBONDING_PERIOD_SECS,
+    verifier_has_service, MIN_TTL, SLASH_PERCENT, TTL_THRESHOLD, UNBONDING_PERIOD_SECS,
 };
 use crate::types::{
     AuditLogEntry, CreditMetadata, CreditStatus, DataKey, DisputeResolution, Methodology,
@@ -921,7 +921,7 @@ impl CreditRegistry {
         // CreditApproval must be among them. If no services are configured, the
         // verifier retains all capabilities (backwards-compatible open assumption).
         // Configured-with-empty grants no access.
-        if !verifier_has_credit_approval(&env, &verifier) {
+        if !verifier_has_service(&env, &verifier, &ServiceType::CreditApproval) {
             return Err(CarbonChainError::Unauthorized);
         }
         if !consume_nonce(&env, &verifier, nonce) {
@@ -1017,6 +1017,7 @@ impl CreditRegistry {
         if credit.status == CreditStatus::Pending
             || credit.status == CreditStatus::Retired
             || credit.status == CreditStatus::Flagged
+            || credit.status == CreditStatus::Expired
         {
             return Err(CarbonChainError::InvalidStatusTransition);
         }
@@ -1578,10 +1579,9 @@ impl CreditRegistry {
     /// intentionally NOT an admin operation so verifiers retain autonomy over
     /// their declared capabilities.
     ///
-    /// Passing an empty `services` list is allowed and means the verifier has
-    /// not yet declared specific capabilities; the open-capability assumption
-    /// applies (all operations are permitted). To explicitly restrict a verifier
-    /// to no capabilities, pass a list that omits the capability in question.
+    /// Passing an empty `services` list explicitly revokes all capabilities.
+    /// Verifiers that have never configured services retain the default
+    /// backward-compatible access.
     ///
     /// Consumes **one verifier nonce** to prevent replay attacks.
     ///
@@ -1704,6 +1704,9 @@ impl CreditRegistry {
         description: String,
         location: String,
     ) -> Result<(), CarbonChainError> {
+        if is_paused(&env) {
+            return Err(CarbonChainError::ContractPaused);
+        }
         owner.require_auth();
         if env
             .storage()
@@ -1720,9 +1723,11 @@ impl CreditRegistry {
             location,
             created_at: env.ledger().timestamp(),
         };
+        let project_key = DataKey::Project(project_id.clone());
+        env.storage().persistent().set(&project_key, &metadata);
         env.storage()
             .persistent()
-            .set(&DataKey::Project(project_id.clone()), &metadata);
+            .extend_ttl(&project_key, TTL_THRESHOLD, MIN_TTL);
         ProjectRegistered { owner, project_id }.publish(&env);
         Ok(())
     }
@@ -1741,6 +1746,9 @@ impl CreditRegistry {
         admin: Address,
         credit_id: BytesN<32>,
     ) -> Result<(), CarbonChainError> {
+        if is_paused(&env) {
+            return Err(CarbonChainError::ContractPaused);
+        }
         let stored_admin = get_admin(&env).ok_or(CarbonChainError::NotInitialized)?;
         admin.require_auth();
         if admin != stored_admin {
@@ -1777,6 +1785,9 @@ impl CreditRegistry {
         credit_id: BytesN<32>,
         evidence_ipfs_hash: String,
     ) -> Result<(), CarbonChainError> {
+        if is_paused(&env) {
+            return Err(CarbonChainError::ContractPaused);
+        }
         disputer.require_auth();
         let mut credit = get_credit(&env, &credit_id).ok_or(CarbonChainError::CreditNotFound)?;
         // Issue #659: block dispute_credit from overwriting a Flagged credit into
@@ -1786,6 +1797,7 @@ impl CreditRegistry {
         if credit.status == CreditStatus::Retired
             || credit.status == CreditStatus::Disputed
             || credit.status == CreditStatus::Flagged
+            || credit.status == CreditStatus::Expired
         {
             return Err(CarbonChainError::InvalidStatusTransition);
         }
@@ -1805,9 +1817,13 @@ impl CreditRegistry {
             // Also clear any partial approvals that accumulated while Pending.
             remove_credit_approvals(&env, &credit_id);
         }
+        let dispute_key = DataKey::Dispute(credit_id.clone());
         env.storage()
             .persistent()
-            .set(&DataKey::Dispute(credit_id.clone()), &evidence_ipfs_hash);
+            .set(&dispute_key, &evidence_ipfs_hash);
+        env.storage()
+            .persistent()
+            .extend_ttl(&dispute_key, TTL_THRESHOLD, MIN_TTL);
         CreditDisputed {
             disputer,
             credit_id,
@@ -1823,6 +1839,9 @@ impl CreditRegistry {
         credit_id: BytesN<32>,
         outcome: u32,
     ) -> Result<(), CarbonChainError> {
+        if is_paused(&env) {
+            return Err(CarbonChainError::ContractPaused);
+        }
         let stored_admin = get_admin(&env).ok_or(CarbonChainError::NotInitialized)?;
         admin.require_auth();
         if admin != stored_admin {
@@ -1880,6 +1899,9 @@ impl CreditRegistry {
         caller: Address,
         credit_ids: Vec<BytesN<32>>,
     ) -> Result<BytesN<32>, CarbonChainError> {
+        if is_paused(&env) {
+            return Err(CarbonChainError::ContractPaused);
+        }
         caller.require_auth();
         if credit_ids.len() < 2 {
             return Err(CarbonChainError::InvalidMetadata);
@@ -2067,6 +2089,9 @@ impl CreditRegistry {
     /// Create a new session for grouping related credit operations.
     /// Returns a deterministic session ID derived from the initiator address and ledger timestamp.
     pub fn create_session(env: Env, initiator: Address) -> Result<BytesN<32>, CarbonChainError> {
+        if is_paused(&env) {
+            return Err(CarbonChainError::ContractPaused);
+        }
         initiator.require_auth();
         // Issue #671: derive the nonce from a dedicated SessionCount key, not
         // from AuditLogCount. This ensures session IDs and audit-log IDs are
@@ -2189,6 +2214,7 @@ mod tests {
     extern crate alloc;
     use super::*;
     use alloc::format;
+    use soroban_sdk::testutils::storage::Persistent as _;
     use soroban_sdk::testutils::{Address as _, Events, Ledger};
 
     fn setup() -> (Env, CreditRegistryClient<'static>, Address, Address) {
@@ -3262,6 +3288,133 @@ mod tests {
         assert!(client.try_pause(&rando).is_err());
     }
 
+    #[test]
+    fn test_pause_blocks_register_project_and_create_session() {
+        let (env, client, admin, _) = setup();
+        client.pause(&admin);
+
+        let project_result = client.try_register_project(
+            &admin,
+            &String::from_str(&env, "PROJ-PAUSED"),
+            &String::from_str(&env, "Paused"),
+            &String::from_str(&env, "Desc"),
+            &String::from_str(&env, "NG"),
+        );
+        assert_eq!(project_result, Err(Ok(CarbonChainError::ContractPaused)));
+
+        let session_result = client.try_create_session(&admin);
+        assert_eq!(session_result, Err(Ok(CarbonChainError::ContractPaused)));
+    }
+
+    #[test]
+    fn test_pause_blocks_expire_credit() {
+        let (env, client, admin, verifier) = setup();
+        let verifier_nonce = client.get_nonce(&admin);
+        client.register_verifier(&admin, &verifier, &verifier_nonce);
+        let issuer = Address::generate(&env);
+        let id = submit_test_credit(&env, &client, &admin, &issuer);
+        let vnonce = client.get_nonce(&verifier);
+        client.approve_and_mint(&verifier, &id, &vnonce);
+        client.pause(&admin);
+
+        assert_eq!(
+            client.try_expire_credit(&admin, &id),
+            Err(Ok(CarbonChainError::ContractPaused))
+        );
+        assert_eq!(client.get_credit(&id).status, CreditStatus::Active);
+    }
+
+    #[test]
+    fn test_pause_blocks_dispute_and_resolve_dispute() {
+        let (env, client, admin, _) = setup();
+        let issuer = Address::generate(&env);
+        let id = submit_test_credit(&env, &client, &admin, &issuer);
+        let evidence = String::from_str(&env, "evidence");
+        client.dispute_credit(&issuer, &id, &evidence);
+        assert_eq!(client.get_credit(&id).status, CreditStatus::Disputed);
+        client.pause(&admin);
+
+        let dispute_result =
+            client.try_dispute_credit(&issuer, &id, &String::from_str(&env, "more evidence"));
+        assert_eq!(dispute_result, Err(Ok(CarbonChainError::ContractPaused)));
+        let resolve_result = client.try_resolve_dispute(&admin, &id, &0u32);
+        assert_eq!(resolve_result, Err(Ok(CarbonChainError::ContractPaused)));
+        assert_eq!(client.get_credit(&id).status, CreditStatus::Disputed);
+    }
+
+    #[test]
+    fn test_pause_blocks_merge_credits() {
+        let (env, client, admin, verifier) = setup();
+        let verifier_nonce = client.get_nonce(&admin);
+        client.register_verifier(&admin, &verifier, &verifier_nonce);
+        let issuer = Address::generate(&env);
+        let id1 = submit_test_credit(&env, &client, &admin, &issuer);
+        let id2 = client.submit_credit(
+            &issuer,
+            &String::from_str(&env, "PROJ-001"),
+            &2023,
+            &String::from_str(&env, "VCS"),
+            &String::from_str(&env, "NG"),
+            &1_000_000,
+            &String::from_str(&env, "bafybei123"),
+            &client.get_nonce(&issuer),
+        );
+        let vnonce1 = client.get_nonce(&verifier);
+        client.approve_and_mint(&verifier, &id1, &vnonce1);
+        let vnonce2 = client.get_nonce(&verifier);
+        client.approve_and_mint(&verifier, &id2, &vnonce2);
+        client.pause(&admin);
+
+        let ids = soroban_sdk::vec![&env, id1, id2];
+        let result = client.try_merge_credits(&issuer, &ids);
+        assert_eq!(result, Err(Ok(CarbonChainError::ContractPaused)));
+    }
+
+    #[test]
+    fn test_expired_credit_cannot_be_flagged_or_disputed() {
+        let (env, client, admin, verifier) = setup();
+        let verifier_nonce = client.get_nonce(&admin);
+        client.register_verifier(&admin, &verifier, &verifier_nonce);
+        let issuer = Address::generate(&env);
+        let id = submit_test_credit(&env, &client, &admin, &issuer);
+        let vnonce = client.get_nonce(&verifier);
+        client.approve_and_mint(&verifier, &id, &vnonce);
+        client.expire_credit(&admin, &id);
+        assert_eq!(client.get_credit(&id).status, CreditStatus::Expired);
+
+        let flag_nonce = client.get_nonce(&verifier);
+        let flag_result = client.try_flag_credit(
+            &verifier,
+            &id,
+            &String::from_str(&env, "expired"),
+            &flag_nonce,
+        );
+        assert_eq!(
+            flag_result,
+            Err(Ok(CarbonChainError::InvalidStatusTransition))
+        );
+
+        let dispute_result =
+            client.try_dispute_credit(&issuer, &id, &String::from_str(&env, "evidence"));
+        assert_eq!(
+            dispute_result,
+            Err(Ok(CarbonChainError::InvalidStatusTransition))
+        );
+
+        let admin_nonce = client.get_nonce(&admin);
+        let resolve_flag_result =
+            client.try_resolve_flag(&admin, &id, &DisputeResolution::Rejected, &admin_nonce);
+        assert_eq!(
+            resolve_flag_result,
+            Err(Ok(CarbonChainError::InvalidDisputeStatus))
+        );
+        assert_eq!(
+            client.try_resolve_dispute(&admin, &id, &0u32),
+            Err(Ok(CarbonChainError::InvalidDisputeStatus))
+        );
+        assert_eq!(client.get_credit(&id).status, CreditStatus::Expired);
+    }
+
     // ── Tests for Issue #84: Verifier Reputation ─────────────────────────────
 
     #[test]
@@ -3903,8 +4056,7 @@ mod tests {
 
     // ── Tests for Issue #673: Empty service list grants no capabilities ────────
 
-    /// Verifier configured with empty service list retains open-capability assumption
-    /// (empty list = not yet configured = all operations permitted).
+    /// An explicitly configured empty service list revokes all capabilities.
     #[test]
     fn test_empty_service_list_blocks_approval() {
         let (env, client, admin, _) = setup();
@@ -3914,8 +4066,8 @@ mod tests {
         let n0 = client.get_nonce(&admin);
         client.register_verifier(&admin, &verifier, &n0);
 
-        // Configure verifier with an empty service list
-        // Per contract spec: empty list = open-capability assumption (same as not configured)
+        // Configure verifier with an empty service list: this explicitly revokes
+        // all capabilities, including CreditApproval.
         let empty_services: soroban_sdk::Vec<ServiceType> = soroban_sdk::Vec::new(&env);
         let n1 = client.get_nonce(&verifier);
         client.configure_verifier_services(&verifier, &empty_services, &n1);
@@ -3923,13 +4075,11 @@ mod tests {
         // Submit a credit
         let id = submit_test_credit(&env, &client, &admin, &issuer);
 
-        // Verifier with empty service list has open-capability: approval must succeed
+        // Empty configured list grants no access.
         let vnonce = client.get_nonce(&verifier);
         let result = client.try_approve_and_mint(&verifier, &id, &vnonce);
-        assert!(
-            result.is_ok(),
-            "empty service list grants open-capability access"
-        );
+        assert_eq!(result, Err(Ok(CarbonChainError::Unauthorized)));
+        assert_eq!(client.get_credit(&id).status, CreditStatus::Pending);
     }
 
     /// Unconfigured verifier (no key set at all) retains full backward-compat access.
@@ -4394,8 +4544,10 @@ mod tests {
     }
 
     #[test]
-    fn test_owner_and_pending_index_bounded() {
-        let (env, client, admin, _) = setup();
+    fn test_paged_owner_and_pending_indexes_retain_all_entries() {
+        let (env, client, admin, verifier) = setup();
+        let verifier_nonce = client.get_nonce(&admin);
+        client.register_verifier(&admin, &verifier, &verifier_nonce);
         let issuer = Address::generate(&env);
         let anonce = client.get_nonce(&admin);
         client.register_issuer(&admin, &issuer, &anonce);
@@ -4431,8 +4583,119 @@ mod tests {
             );
             ids.push_back(id);
         }
+
         let owner_credits = client.list_credits_by_owner(&issuer);
-        assert!(owner_credits.len() <= 20);
+        assert_eq!(owner_credits.len(), 25);
+        for i in 0..ids.len() {
+            assert!(owner_credits.contains(ids.get(i).unwrap()));
+        }
+        assert_eq!(client.get_verifier_pending_count(&verifier), 25);
+        assert_eq!(
+            client.try_remove_verifier(&admin, &verifier, &client.get_nonce(&admin)),
+            Err(Ok(CarbonChainError::VerifierHasPendingCredits))
+        );
+
+        env.as_contract(&client.address, || {
+            assert!(env
+                .storage()
+                .instance()
+                .get::<_, Vec<BytesN<32>>>(&DataKey::PendingCredits)
+                .is_none());
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, Vec<BytesN<32>>>(&DataKey::CreditsByOwner(issuer.clone()))
+                    .unwrap()
+                    .len(),
+                20
+            );
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::CreditsByOwnerPage(issuer.clone(), 1)));
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::PendingCreditsByVerifierPage(verifier.clone(), 1)));
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::PendingCreditsPage(1)));
+        });
+
+        for i in 0..ids.len() {
+            let id = ids.get(i).unwrap();
+            let nonce = client.get_nonce(&verifier);
+            client.approve_and_mint(&verifier, &id, &nonce);
+        }
+        assert_eq!(client.get_verifier_pending_count(&verifier), 0);
+        env.as_contract(&client.address, || {
+            assert!(get_pending_credits_by_verifier(&env, &verifier).is_empty());
+            assert!(crate::storage::get_pending_credits(&env).is_empty());
+        });
+
+        let recipient = Address::generate(&env);
+        let last_id = ids.get(24).unwrap();
+        let issuer_nonce = client.get_nonce(&issuer);
+        client.transfer_credit(&issuer, &recipient, &last_id, &issuer_nonce);
+        assert_eq!(client.list_credits_by_owner(&issuer).len(), 24);
+        assert!(!client.list_credits_by_owner(&issuer).contains(&last_id));
+        assert_eq!(client.list_credits_by_owner(&recipient).len(), 1);
+
+        let admin_nonce = client.get_nonce(&admin);
+        client.remove_verifier(&admin, &verifier, &admin_nonce);
+    }
+
+    #[test]
+    fn test_legacy_pending_index_migrates_to_persistent_pages() {
+        let (env, client, _, _) = setup();
+        env.as_contract(&client.address, || {
+            let mut legacy: Vec<BytesN<32>> = Vec::new(&env);
+            for i in 0..25u8 {
+                legacy.push_back(BytesN::from_array(&env, &[i; 32]));
+            }
+            env.storage()
+                .instance()
+                .set(&DataKey::PendingCredits, &legacy);
+
+            let migrated = crate::storage::get_pending_credits(&env);
+            assert_eq!(migrated.len(), 25);
+            assert!(env
+                .storage()
+                .instance()
+                .get::<_, Vec<BytesN<32>>>(&DataKey::PendingCredits)
+                .is_none());
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, Vec<BytesN<32>>>(&DataKey::PendingCredits)
+                    .unwrap()
+                    .len(),
+                20
+            );
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, Vec<BytesN<32>>>(&DataKey::PendingCreditsPage(1))
+                    .unwrap()
+                    .len(),
+                5
+            );
+
+            let extra = BytesN::from_array(&env, &[0xff; 32]);
+            let mut extra_legacy: Vec<BytesN<32>> = Vec::new(&env);
+            extra_legacy.push_back(extra);
+            env.storage()
+                .instance()
+                .set(&DataKey::PendingCredits, &extra_legacy);
+            let merged = crate::storage::get_pending_credits(&env);
+            assert_eq!(merged.len(), 26);
+            assert!(env
+                .storage()
+                .instance()
+                .get::<_, Vec<BytesN<32>>>(&DataKey::PendingCredits)
+                .is_none());
+        });
     }
 
     #[test]
@@ -4529,6 +4792,53 @@ mod tests {
             &0u64,
         );
         assert_eq!(result, Err(Ok(CarbonChainError::ContractPaused)));
+    }
+
+    #[test]
+    fn test_project_and_dispute_writes_extend_ttl() {
+        let (env, client, admin, _) = setup();
+        env.ledger().set_sequence_number(1_000);
+        let project_id = String::from_str(&env, "PROJ-TTL");
+        client.register_project(
+            &admin,
+            &project_id,
+            &String::from_str(&env, "TTL Project"),
+            &String::from_str(&env, "TTL test"),
+            &String::from_str(&env, "NG"),
+        );
+        let project_key = DataKey::Project(project_id.clone());
+        env.as_contract(&client.address, || {
+            assert_eq!(env.storage().persistent().get_ttl(&project_key), MIN_TTL);
+        });
+
+        let advance = 100_000u32;
+        env.ledger().set_sequence_number(1_000 + advance);
+        assert_eq!(client.get_project(&project_id).owner, admin);
+        env.as_contract(&client.address, || {
+            assert!(env.storage().persistent().get_ttl(&project_key) > 0);
+        });
+
+        let issuer = Address::generate(&env);
+        let id = submit_test_credit(&env, &client, &admin, &issuer);
+        let evidence = String::from_str(&env, "evidence");
+        client.dispute_credit(&issuer, &id, &evidence);
+        let dispute_key = DataKey::Dispute(id);
+        env.as_contract(&client.address, || {
+            assert_eq!(env.storage().persistent().get_ttl(&dispute_key), MIN_TTL);
+        });
+
+        env.ledger().set_sequence_number(1_000 + advance + advance);
+        assert_eq!(client.get_project(&project_id).owner, admin);
+        env.as_contract(&client.address, || {
+            assert!(env.storage().persistent().get_ttl(&dispute_key) > 0);
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, String>(&dispute_key)
+                    .unwrap(),
+                evidence
+            );
+        });
     }
 
     /// set_required_approvals is called by initialize; verify it extends TTL and the
