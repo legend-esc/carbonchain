@@ -144,6 +144,22 @@ pub struct CreditFlagged {
     pub credit_id: BytesN<32>,
 }
 
+#[contractevent]
+#[derive(Clone)]
+pub struct OracleDisputed {
+    pub oracle: Address,
+    pub project_id: String,
+    pub timestamp: u64,
+    pub reason: String,
+}
+
+#[contractevent]
+#[derive(Clone)]
+pub struct OracleDeregistered {
+    pub oracle: Address,
+    pub dispute_count: u32,
+}
+
 // Maximum MRV history entries retained per project (ring-buffer eviction).
 #[allow(dead_code)]
 const MAX_HISTORY: u32 = 100;
@@ -486,13 +502,14 @@ impl MrvOracle {
         // Issue #1285: Sliding-window variance check to detect slow data tampering
         let window_variance_exceeded =
             Self::check_sliding_window_variance(&env, &project_id, tonnes, threshold)?;
+        let is_anomaly = anomaly || window_variance_exceeded;
 
         let point = MrvDataPoint {
             oracle: oracle.clone(),
             project_id: project_id.clone(),
             tonnes,
             recorded_at: timestamp,
-            anomaly: anomaly || window_variance_exceeded,
+            anomaly: is_anomaly,
             disputed: false,
         };
 
@@ -536,10 +553,10 @@ impl MrvOracle {
             oracle: oracle.clone(),
             project_id: project_id.clone(),
             tonnes,
-            anomaly,
+            anomaly: is_anomaly,
         }
         .publish(&env);
-        if anomaly {
+        if is_anomaly {
             AnomalyDetected {
                 oracle: oracle.clone(),
                 project_id: project_id.clone(),
@@ -589,7 +606,7 @@ impl MrvOracle {
             }
         }
 
-        Ok(anomaly)
+        Ok(is_anomaly)
     }
 
     pub fn get_latest(env: Env, project_id: String) -> Result<Option<MrvDataPoint>, OracleError> {
@@ -734,38 +751,163 @@ impl MrvOracle {
         (sum, avg)
     }
 
-    /// Dispute an MRV reading and slash oracle reputation
-    pub fn dispute_reading(
-        env: Env,
-        admin: Address,
-        _project_id: String,
-        _timestamp: u64,
-        _reason: String,
-    ) -> Result<(), OracleError> {
-        Self::require_admin(&env, &admin)?;
-
-        let mut rep: OracleReputation = env
-            .storage()
+    /// Returns an oracle's reputation record, including defaults before its first dispute.
+    pub fn get_oracle_reputation(env: Env, oracle: Address) -> OracleReputation {
+        env.storage()
             .persistent()
-            .get(&DataKey::OracleRep(admin.clone()))
+            .get(&DataKey::OracleRep(oracle.clone()))
             .unwrap_or(OracleReputation {
-                oracle: admin,
+                oracle,
                 reputation_score: 100,
                 dispute_count: 0,
                 deregistered: false,
-            });
+            })
+    }
 
-        rep.dispute_count += 1;
-        rep.reputation_score = (rep.reputation_score - 10).max(0);
+    /// Dispute an MRV reading and slash the reputation of the oracle that submitted it.
+    pub fn dispute_reading(
+        env: Env,
+        admin: Address,
+        project_id: String,
+        timestamp: u64,
+        reason: String,
+    ) -> Result<(), OracleError> {
+        Self::require_admin(&env, &admin)?;
 
-        if rep.dispute_count >= 5 {
+        let disputed_point = Self::mark_reading_disputed(&env, &project_id, timestamp)
+            .ok_or(OracleError::ProjectNotFound)?;
+        let oracle = disputed_point.oracle;
+        let rep_key = DataKey::OracleRep(oracle.clone());
+        let mut rep: OracleReputation =
+            env.storage()
+                .persistent()
+                .get(&rep_key)
+                .unwrap_or(OracleReputation {
+                    oracle: oracle.clone(),
+                    reputation_score: 100,
+                    dispute_count: 0,
+                    deregistered: false,
+                });
+
+        rep.dispute_count = rep.dispute_count.saturating_add(1);
+        rep.reputation_score = rep.reputation_score.saturating_sub(10).max(0);
+        let newly_deregistered = rep.dispute_count >= 5 && !rep.deregistered;
+        if newly_deregistered {
             rep.deregistered = true;
         }
 
+        env.storage().persistent().set(&rep_key, &rep);
         env.storage()
             .persistent()
-            .set(&DataKey::OracleRep(rep.oracle.clone()), &rep);
+            .extend_ttl(&rep_key, TTL_THRESHOLD, MIN_TTL);
+
+        OracleDisputed {
+            oracle: oracle.clone(),
+            project_id,
+            timestamp,
+            reason,
+        }
+        .publish(&env);
+
+        if newly_deregistered {
+            Self::remove_oracle_from_set(&env, &oracle);
+            OracleDeregistered {
+                oracle,
+                dispute_count: rep.dispute_count,
+            }
+            .publish(&env);
+        }
+
         Ok(())
+    }
+
+    fn mark_reading_disputed(
+        env: &Env,
+        project_id: &String,
+        timestamp: u64,
+    ) -> Option<MrvDataPoint> {
+        let latest_key = DataKey::Latest(project_id.clone());
+        let mut disputed_point = None;
+
+        if let Some(mut latest) = env
+            .storage()
+            .persistent()
+            .get::<_, MrvDataPoint>(&latest_key)
+        {
+            if latest.recorded_at == timestamp {
+                latest.disputed = true;
+                env.storage().persistent().set(&latest_key, &latest);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&latest_key, TTL_THRESHOLD, MIN_TTL);
+                disputed_point = Some(latest);
+            }
+        }
+
+        let slots_key = DataKey::HistorySlots(project_id.clone());
+        if env.storage().persistent().has(&slots_key) {
+            let mut slots: Map<u32, MrvDataPoint> =
+                env.storage().persistent().get(&slots_key).unwrap();
+            let meta: crate::history_ring_buffer::RingBufferMeta = env
+                .storage()
+                .persistent()
+                .get(&DataKey::HistoryMeta(project_id.clone()))
+                .unwrap_or(crate::history_ring_buffer::RingBufferMeta { head: 0, count: 0 });
+            if let Some(point) =
+                crate::history_ring_buffer::HistoryRingBuffer::mark_disputed_by_timestamp(
+                    &mut slots, &meta, timestamp,
+                )
+            {
+                env.storage().persistent().set(&slots_key, &slots);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&slots_key, TTL_THRESHOLD, MIN_TTL);
+                disputed_point = Some(point);
+            }
+        } else {
+            let history_key = DataKey::History(project_id.clone());
+            if let Some(mut history) = env
+                .storage()
+                .persistent()
+                .get::<_, Vec<MrvDataPoint>>(&history_key)
+            {
+                let mut matched_index = None;
+                let mut idx = history.len();
+                while idx > 0 {
+                    idx -= 1;
+                    if let Some(point) = history.get(idx) {
+                        if point.recorded_at == timestamp {
+                            matched_index = Some(idx);
+                            break;
+                        }
+                    }
+                }
+                if let Some(idx) = matched_index {
+                    let mut point = history.get(idx).unwrap();
+                    point.disputed = true;
+                    history.set(idx, point.clone());
+                    env.storage().persistent().set(&history_key, &history);
+                    env.storage()
+                        .persistent()
+                        .extend_ttl(&history_key, TTL_THRESHOLD, MIN_TTL);
+                    disputed_point = Some(point);
+                }
+            }
+        }
+
+        disputed_point
+    }
+
+    fn remove_oracle_from_set(env: &Env, oracle: &Address) {
+        let mut set: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::OracleSet)
+            .unwrap_or_else(|| Vec::new(env));
+        if let Some(pos) = set.iter().position(|candidate| &candidate == oracle) {
+            set.remove(pos as u32);
+            env.storage().instance().set(&DataKey::OracleSet, &set);
+        }
     }
 
     // ── Internal ─────────────────────────────────────────────────────────────
@@ -825,6 +967,15 @@ impl MrvOracle {
     }
 
     fn is_oracle(env: &Env, oracle: &Address) -> bool {
+        if let Some(rep) = env
+            .storage()
+            .persistent()
+            .get::<_, OracleReputation>(&DataKey::OracleRep(oracle.clone()))
+        {
+            if rep.deregistered {
+                return false;
+            }
+        }
         let set: Vec<Address> = env
             .storage()
             .instance()
@@ -923,32 +1074,18 @@ impl MrvOracle {
         new_tonnes: i128,
         threshold_bps: u32,
     ) -> Result<bool, OracleError> {
-        let history: Vec<MrvDataPoint> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::History(project_id.clone()))
-            .unwrap_or_else(|| Vec::new(env));
+        let history: Vec<MrvDataPoint> = Self::get_history(env.clone(), project_id.clone());
 
         // Need at least 5 historical readings to perform variance check
         if history.len() < 5 {
             return Ok(false);
         }
 
-        // Get last 5 readings
-        let start = if history.len() >= 5 {
-            history.len() - 5
-        } else {
-            0
-        };
-        let mut last_five: soroban_sdk::Vec<i128> = soroban_sdk::Vec::new(env);
-        for i in start..history.len() {
-            last_five.push_back(history.get(i).unwrap().tonnes);
-        }
-
-        // Compute moving average
+        // Compute moving average over the most recent 5 readings.
+        let start = history.len() - 5;
         let mut sum: i128 = 0i128;
-        for i in 0..last_five.len() {
-            sum = sum.saturating_add(last_five.get(i).unwrap());
+        for i in start..history.len() {
+            sum = sum.saturating_add(history.get(i).unwrap().tonnes);
         }
         let moving_avg = sum / 5;
 
@@ -967,6 +1104,7 @@ impl MrvOracle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soroban_sdk::events::Event as _;
     use soroban_sdk::testutils::Events;
     use soroban_sdk::testutils::{Address as _, Ledger};
     use soroban_sdk::{Env, String};
@@ -1262,6 +1400,181 @@ mod tests {
         let history = client.get_history(&proj);
         assert_eq!(history.len(), MAX_HISTORY);
         assert_eq!(history.get(0).unwrap().tonnes, 1_000);
+    }
+
+    #[test]
+    fn test_dispute_reading_slashes_submitting_oracle() {
+        let (env, client, oracle, registry_id, admin) = setup();
+        let proj = String::from_str(&env, "PROJ-001");
+        let timestamp = env.ledger().timestamp();
+        let nonce = client.get_nonce(&oracle);
+        client.update_mrv_data(&oracle, &proj, &1_000_000, &timestamp, &registry_id, &nonce);
+
+        assert_eq!(client.get_oracle_reputation(&oracle).reputation_score, 100);
+        assert_eq!(client.get_oracle_reputation(&admin).reputation_score, 100);
+
+        let reason = String::from_str(&env, "invalid reading");
+        client.dispute_reading(&admin, &proj, &timestamp, &reason);
+
+        let events = env.events().all();
+        assert!(events.events().contains(
+            &OracleDisputed {
+                oracle: oracle.clone(),
+                project_id: proj.clone(),
+                timestamp,
+                reason,
+            }
+            .to_xdr(&env, &client.address)
+        ));
+
+        let rep = client.get_oracle_reputation(&oracle);
+        assert_eq!(rep.oracle, oracle);
+        assert_eq!(rep.reputation_score, 90);
+        assert_eq!(rep.dispute_count, 1);
+        assert!(!rep.deregistered);
+
+        let admin_rep = client.get_oracle_reputation(&admin);
+        assert_eq!(admin_rep.reputation_score, 100);
+        assert_eq!(admin_rep.dispute_count, 0);
+
+        let latest = client.get_latest(&proj).unwrap();
+        assert!(latest.disputed);
+        let history = client.get_history(&proj);
+        assert_eq!(history.len(), 1);
+        assert!(history.get(0).unwrap().disputed);
+    }
+
+    #[test]
+    fn test_dispute_reading_deregisters_oracle_after_five_disputes() {
+        let (env, client, oracle, registry_id, admin) = setup();
+        let proj = String::from_str(&env, "PROJ-001");
+        let timestamp = env.ledger().timestamp();
+        let nonce = client.get_nonce(&oracle);
+        client.update_mrv_data(&oracle, &proj, &1_000_000, &timestamp, &registry_id, &nonce);
+
+        let reason = String::from_str(&env, "repeated invalid reading");
+        for _ in 0..4 {
+            client.dispute_reading(&admin, &proj, &timestamp, &reason);
+        }
+        let rep_before = client.get_oracle_reputation(&oracle);
+        assert_eq!(rep_before.dispute_count, 4);
+        assert!(!rep_before.deregistered);
+        assert_eq!(client.get_oracle_count(), 1);
+
+        client.dispute_reading(&admin, &proj, &timestamp, &reason);
+        let events = env.events().all();
+        assert!(events.events().contains(
+            &OracleDisputed {
+                oracle: oracle.clone(),
+                project_id: proj.clone(),
+                timestamp,
+                reason,
+            }
+            .to_xdr(&env, &client.address)
+        ));
+        assert!(events.events().contains(
+            &OracleDeregistered {
+                oracle: oracle.clone(),
+                dispute_count: 5,
+            }
+            .to_xdr(&env, &client.address)
+        ));
+
+        let rep = client.get_oracle_reputation(&oracle);
+        assert_eq!(rep.reputation_score, 50);
+        assert_eq!(rep.dispute_count, 5);
+        assert!(rep.deregistered);
+        assert_eq!(client.get_oracle_count(), 0);
+        assert!(!env.as_contract(&client.address, || { MrvOracle::is_oracle(&env, &oracle) }));
+
+        let update_nonce = client.get_nonce(&oracle);
+        assert_eq!(
+            client.try_update_mrv_data(
+                &oracle,
+                &proj,
+                &1_100_000,
+                &timestamp,
+                &registry_id,
+                &update_nonce,
+            ),
+            Err(Ok(OracleError::Unauthorized))
+        );
+    }
+
+    #[test]
+    fn test_sliding_window_variance_detects_slow_drift_and_flags_credit() {
+        let (env, client, oracle, registry_id, admin) = setup();
+        let proj = String::from_str(&env, "PROJ-001");
+        let registry = carbonchain_credit_registry::CreditRegistryClient::new(&env, &registry_id);
+
+        let verifier_nonce = registry.get_nonce(&admin);
+        registry.register_verifier(&admin, &oracle, &verifier_nonce);
+        let credit_id = registry.list_credits_by_project(&proj).get(0).unwrap();
+        let approve_nonce = registry.get_nonce(&oracle);
+        registry.approve_and_mint(&oracle, &credit_id, &approve_nonce);
+
+        let base_ts = env.ledger().timestamp();
+        let initial_readings = [1_000_000i128, 1_100_000, 1_210_000, 1_330_000, 1_460_000];
+        for (index, tonnes) in initial_readings.iter().enumerate() {
+            let timestamp = base_ts + index as u64;
+            env.ledger().set_timestamp(timestamp);
+            let nonce = client.get_nonce(&oracle);
+            let anomaly =
+                client.update_mrv_data(&oracle, &proj, tonnes, &timestamp, &registry_id, &nonce);
+            assert!(
+                !anomaly,
+                "slow drift should not trigger the single-step anomaly check"
+            );
+        }
+
+        let timestamp = base_ts + initial_readings.len() as u64;
+        env.ledger().set_timestamp(timestamp);
+        let target_tonnes = 1_750_000i128;
+        let nonce = client.get_nonce(&oracle);
+        let anomaly = client.update_mrv_data(
+            &oracle,
+            &proj,
+            &target_tonnes,
+            &timestamp,
+            &registry_id,
+            &nonce,
+        );
+        assert!(anomaly, "moving-average variance should detect slow drift");
+
+        let events = env.events().all();
+        assert!(events.events().contains(
+            &MrvUpd {
+                oracle: oracle.clone(),
+                project_id: proj.clone(),
+                tonnes: target_tonnes,
+                anomaly: true,
+            }
+            .to_xdr(&env, &client.address)
+        ));
+        assert!(events.events().contains(
+            &AnomalyDetected {
+                oracle: oracle.clone(),
+                project_id: proj.clone(),
+                tonnes: target_tonnes,
+                prev_tonnes: 1_460_000,
+                threshold_bps: 2000,
+            }
+            .to_xdr(&env, &client.address)
+        ));
+        assert!(events.events().contains(
+            &CreditFlagged {
+                oracle: oracle.clone(),
+                project_id: proj.clone(),
+                credit_id: credit_id.clone(),
+            }
+            .to_xdr(&env, &client.address)
+        ));
+
+        assert!(client.get_latest(&proj).unwrap().anomaly);
+        assert_eq!(
+            registry.get_credit(&credit_id).status,
+            carbonchain_credit_registry::types::CreditStatus::Flagged
+        );
     }
 
     // ── register_oracle duplicate tests ─────────────────────────────────────
