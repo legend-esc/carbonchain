@@ -249,6 +249,10 @@ api/src/
     └── stellar-auth.strategy.ts    # Freighter signature verification (SEP-10)
 ```
 
+### Credit pagination
+
+Start with `GET /credits?cursor=&limit=10`. Pass each `next_cursor` back as `cursor` with the same filters to read the next page in ascending `(issued_at, id)` order. Stop when `next_cursor` is `null`, even if the page contains 10 credits.
+
 ### StellarService
 
 `StellarService` is the core dependency injected across all feature modules:

@@ -291,27 +291,34 @@ describe('InMemoryCreditRepository', () => {
     page2.data.forEach((c) => expect(page1Ids).not.toContain(c.id));
   });
 
-  it('findByFilterCursor returns null next_cursor on last page', async () => {
-    for (let i = 0; i < 4; i++) {
-      await repo.save(makeCredit(`e${i}`, 'P', CreditStatus.Active));
-    }
+  it.each([10, 20, 21])(
+    'findByFilterCursor returns %i matching credits in order and stops on the last page',
+    async (total) => {
+      const limit = 10;
+      const filter = { status: CreditStatus.Active };
+      const ids = Array.from(
+        { length: total },
+        (_, i) => `c${String(i).padStart(2, '0')}`,
+      );
+      // All credits share issuedAt, so the ID breaks ties across pages.
+      for (const id of [...ids].reverse()) await repo.save(makeCredit(id));
+      await repo.save(makeCredit('retired', 'P', CreditStatus.Retired));
 
-    const page1 = await repo.findByFilterCursor(
-      { status: CreditStatus.Active },
-      null,
-      3,
-    );
-    expect(page1.next_cursor).not.toBeNull();
-
-    const page2 = await repo.findByFilterCursor(
-      { status: CreditStatus.Active },
-      page1.next_cursor,
-      3,
-    );
-    // Only 1 item remains
-    expect(page2.data).toHaveLength(1);
-    expect(page2.next_cursor).toBeNull();
-  });
+      let cursor: string | undefined;
+      for (let start = 0; start < total; start += limit) {
+        const page = await repo.findByFilterCursor(filter, cursor, limit);
+        expect(page.data.map((credit) => credit.id)).toEqual(
+          ids.slice(start, start + limit),
+        );
+        if (start + limit < total) {
+          expect(page.next_cursor).toEqual(expect.any(String));
+          cursor = page.next_cursor ?? undefined;
+        } else {
+          expect(page.next_cursor).toBeNull();
+        }
+      }
+    },
+  );
 
   it('findByFilterCursor with cursor past end returns empty data and null next_cursor', async () => {
     await repo.save(makeCredit('only1', 'P', CreditStatus.Active));

@@ -4,7 +4,7 @@
  * Tests cover:
  *  1. First page without cursor returns data + next_cursor
  *  2. Second page with cursor returns correct next page
- *  3. Cursor past end returns empty data + null cursor
+ *  3. Pagination stops on the last page, even when it is full
  *  4. Limit capped at 100
  *  5. Filter by methodology works with cursor
  *  6. Filter by geography works with cursor
@@ -23,10 +23,13 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 import { StellarService } from './../src/stellar/stellar.service';
-import type { ICreditRepository } from './../src/credits/credit.repository';
-import { CREDIT_REPOSITORY } from './../src/credits/credit.repository';
+import {
+  CREDIT_REPOSITORY,
+  type CursorPageResult,
+  type ICreditRepository,
+} from './../src/credits/credit.repository';
 import { JwtAuthGuard } from './../src/auth/jwt-auth.guard';
-import { CreditStatus } from '../../shared';
+import { type CreditMetadata, CreditStatus } from '../../shared';
 
 const TEST_ACCOUNT = 'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
 
@@ -42,7 +45,7 @@ class TestJwtAuthGuard implements CanActivate {
 
 describe('Credits cursor pagination (e2e)', () => {
   let app: INestApplication<App>;
-  let creditRepo: ICreditRepository;
+  let seededIds: string[];
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -78,13 +81,12 @@ describe('Credits cursor pagination (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
-
-    creditRepo = moduleFixture.get(CREDIT_REPOSITORY);
+    // Keep the same server listening across consecutive Supertest requests.
+    await app.listen(0, '127.0.0.1');
 
     // Seed the in-memory repository with enough credits for pagination tests.
     // We create 5 VCS/NG/2024 + 3 CDM/US/2023 + 2 REDD+/BR/2022 credits.
-    await seedCredits(creditRepo);
+    seededIds = await seedCredits(moduleFixture.get(CREDIT_REPOSITORY));
   });
 
   afterAll(async () => {
@@ -143,31 +145,34 @@ describe('Credits cursor pagination (e2e)', () => {
     expect(overlap).toHaveLength(0);
   });
 
-  // ── Test 3: Cursor past end returns empty data + null cursor ──────────────
+  // ── Test 3: Full and partial last pages ──────────────────────────────────
 
-  it('3. cursor past end returns empty data + null cursor', async () => {
-    // Exhaust all pages by paginating until next_cursor is null
-    let cursor: string = '';
-    let iterations = 0;
-    const maxIterations = 20;
+  it.each([
+    { limit: 10, sizes: [10] },
+    { limit: 5, sizes: [5, 5] },
+    { limit: 3, sizes: [3, 3, 3, 1] },
+  ])(
+    '3. returns all credits in order and stops at the last page with limit $limit',
+    async ({ limit, sizes }) => {
+      let cursor: string | null = '';
+      const ids: string[] = [];
+      for (const size of sizes) {
+        expect(cursor).not.toBeNull();
+        const response = await request(app.getHttpServer())
+          .get('/credits')
+          .query({ cursor, limit })
+          .expect(200);
 
-    while (iterations < maxIterations) {
-      const { body } = await request(app.getHttpServer())
-        .get('/credits')
-        .query({ cursor, limit: '3' })
-        .expect(200);
-
-      if (body.next_cursor === null || body.data.length === 0) {
-        // Reached the end — verify null cursor and empty (or last) data
-        expect(body.next_cursor).toBeNull();
-        break;
+        const { data, next_cursor } =
+          response.body as CursorPageResult<CreditMetadata>;
+        expect(data).toHaveLength(size);
+        ids.push(...data.map((credit) => credit.id));
+        cursor = next_cursor;
       }
-      cursor = body.next_cursor as string;
-      iterations++;
-    }
-    // We must have exited via the null cursor path
-    expect(iterations).toBeLessThan(maxIterations);
-  });
+      expect(cursor).toBeNull();
+      expect(ids).toEqual(seededIds);
+    },
+  );
 
   // ── Test 4: Limit capped at 100 ───────────────────────────────────────────
 
@@ -268,7 +273,7 @@ describe('Credits cursor pagination (e2e)', () => {
 
 // ── Seed helper ───────────────────────────────────────────────────────────────
 
-async function seedCredits(repo: ICreditRepository): Promise<void> {
+async function seedCredits(repo: ICreditRepository): Promise<string[]> {
   const now = Math.floor(Date.now() / 1000);
 
   const credits = [
@@ -319,4 +324,5 @@ async function seedCredits(repo: ICreditRepository): Promise<void> {
   for (const c of credits) {
     await repo.save(c);
   }
+  return credits.map((credit) => credit.id);
 }

@@ -282,9 +282,10 @@ export class InMemoryCreditRepository implements ICreditRepository {
       }
     }
 
-    const page = all.slice(startIdx, startIdx + safeLimit);
+    const endIdx = startIdx + safeLimit;
+    const page = all.slice(startIdx, endIdx);
     const next_cursor =
-      page.length === safeLimit ? encodeCursor(page[page.length - 1]) : null;
+      endIdx < all.length ? encodeCursor(page[page.length - 1]) : null;
 
     return { data: page, next_cursor, limit: safeLimit };
   }
