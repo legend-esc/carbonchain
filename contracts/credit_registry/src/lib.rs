@@ -5250,13 +5250,12 @@ mod tests {
         assert_eq!(client.get_project(&project_id).owner, admin);
         env.as_contract(&client.address, || {
             assert!(env.storage().persistent().get_ttl(&dispute_key) > 0);
-            assert_eq!(
-                env.storage()
-                    .persistent()
-                    .get::<_, String>(&dispute_key)
-                    .unwrap(),
-                evidence
-            );
+            let dispute = env
+                .storage()
+                .persistent()
+                .get::<_, Dispute>(&dispute_key)
+                .unwrap();
+            assert_eq!(dispute.evidence_ipfs_hash, evidence);
         });
     }
 
