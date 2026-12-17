@@ -136,6 +136,16 @@ pub struct UnbondingRequest {
     pub unlock_at: u64,
 }
 
+/// A dispute record created when a credit is disputed. Stores the evidence
+/// hash alongside the credit's pre-dispute status so resolution restores the
+/// exact prior state without inferring it from approval records.
+#[derive(Clone, Debug, PartialEq)]
+#[contracttype]
+pub struct Dispute {
+    pub evidence_ipfs_hash: String,
+    pub previous_status: CreditStatus,
+}
+
 #[derive(Clone)]
 #[contracttype]
 pub enum DataKey {
@@ -183,7 +193,7 @@ pub enum DataKey {
     /// Monotonic counter for session IDs — kept separate from AuditLogCount so
     /// that session IDs and audit-log IDs can never collide. (Issue #671)
     SessionCount,
-    /// Dispute evidence keyed by credit ID.
+    /// Dispute evidence and pre-dispute status keyed by credit ID.
     Dispute(BytesN<32>),
     /// Verifier services keyed by verifier address.
     VerifierServices(Address),
