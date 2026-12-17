@@ -52,6 +52,31 @@ impl RegistryHelper {
                 .invoke_contract(&self.id, &Symbol::new(&self.env, "set_min_stake"), args);
     }
 
+    pub fn set_stake_token(&self, admin: &Address, token: &Address, nonce: u64) {
+        let args = vec![
+            &self.env,
+            admin.into_val(&self.env),
+            token.into_val(&self.env),
+            nonce.into_val(&self.env),
+        ];
+        let _: () =
+            self.env
+                .invoke_contract(&self.id, &Symbol::new(&self.env, "set_stake_token"), args);
+    }
+
+    pub fn deposit_stake(&self, verifier: &Address, token_id: &Address, amount: i128, nonce: u64) {
+        let args = vec![
+            &self.env,
+            verifier.into_val(&self.env),
+            token_id.into_val(&self.env),
+            amount.into_val(&self.env),
+            nonce.into_val(&self.env),
+        ];
+        let _: () =
+            self.env
+                .invoke_contract(&self.id, &Symbol::new(&self.env, "deposit_stake"), args);
+    }
+
     pub fn get_nonce(&self, address: &Address) -> u64 {
         let args = vec![&self.env, address.into_val(&self.env)];
         self.env
