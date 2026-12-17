@@ -201,17 +201,16 @@ pub enum DataKey {
     VerifierId(Address),
     /// Counter for assigning the next verifier ID.
     NextVerifierId,
-    /// Bounded owner index: credits owned by `Address`, stored in fixed-size pages.
+    /// First page of the owner credit index (at most 20 entries).
     CreditsByOwner(Address),
-    /// Bounded pending index: pending credits assigned to `Address`, stored in fixed-size pages.
+    /// First page of the verifier pending-credit index (at most 20 entries).
     PendingCreditsByVerifier(Address),
     /// Per-credit snapshot of verifiers assigned at submission time.
     /// Used by remove_verifier to correctly block removal only when
     /// the verifier is specifically assigned to a pending credit.
     CreditVerifiers(BytesN<32>),
-    /// Global list of all credit IDs currently in Pending status.
-    /// Maintained by submit_credit (add) and approve_and_mint/flag_credit (remove).
-    /// Used by remove_verifier to iterate per-credit snapshots efficiently.
+    /// First persistent page of the global pending-credit index (at most 20 entries).
+    /// Legacy instance-storage data under this key is migrated on first access.
     PendingCredits,
     /// Total number of credits ever submitted. Never decremented — used for O(1) credit count.
     TotalCredits,
@@ -229,4 +228,10 @@ pub enum DataKey {
     ApprovedStakeToken,
     /// Maximum permitted credit vintage age in calendar years.
     MaxVintageAge,
+    /// Additional persistent pages of credits owned by `Address` (page index >= 1).
+    CreditsByOwnerPage(Address, u32),
+    /// Additional persistent pages of pending credits assigned to `Address` (page index >= 1).
+    PendingCreditsByVerifierPage(Address, u32),
+    /// Additional persistent pages of the global pending-credit index (page index >= 1).
+    PendingCreditsPage(u32),
 }
