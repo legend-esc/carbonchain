@@ -1914,7 +1914,13 @@ impl Marketplace {
     /// Because `ActiveOffers` is pruned on every cancel/buy/expiry/cleanup,
     /// this read is O(page_size) not O(total offers). (#694)
     pub fn list_active_offers(env: Env, page: u32, page_size: u32) -> Vec<u64> {
-        let page_size = page_size.min(50) as usize;
+        let page_size = page_size.min(50);
+        if page_size == 0 {
+            return Vec::new(&env);
+        }
+        let Some(start) = page.checked_mul(page_size) else {
+            return Vec::new(&env);
+        };
         let all: Vec<u64> = env
             .storage()
             .persistent()
@@ -1922,27 +1928,23 @@ impl Marketplace {
             .unwrap_or_else(|| Vec::new(&env));
 
         let now = env.ledger().timestamp();
-        let mut filtered: Vec<u64> = Vec::new(&env);
+        let mut skipped = 0u32;
+        let mut result: Vec<u64> = Vec::new(&env);
 
-        // Filter out expired offers
+        // Skip valid entries until the requested page and stop loading once full.
         for id in all.iter() {
+            if result.len() >= page_size {
+                break;
+            }
             if let Some(offer) = Self::load_offer(&env, id) {
-                if offer.active {
-                    let expired = offer.expires_at.is_some_and(|e| now > e);
-                    if !expired {
-                        filtered.push_back(id);
+                if offer.active && offer.expires_at.is_none_or(|e| now <= e) {
+                    if skipped < start {
+                        skipped = skipped.saturating_add(1);
+                    } else {
+                        result.push_back(id);
                     }
                 }
             }
-        }
-
-        let start = (page as usize) * page_size;
-        let mut result: Vec<u64> = Vec::new(&env);
-        for i in start..(start + page_size) {
-            if i >= filtered.len() as usize {
-                break;
-            }
-            result.push_back(filtered.get(i as u32).unwrap());
         }
         result
     }
@@ -1990,17 +1992,26 @@ impl Marketplace {
         page: u32,
         page_size: u32,
     ) -> Vec<u64> {
-        let page_size = page_size.min(50) as usize;
+        let page_size = page_size.min(50);
+        if page_size == 0 {
+            return Vec::new(&env);
+        }
+        let Some(start) = page.checked_mul(page_size) else {
+            return Vec::new(&env);
+        };
         let all_ids: Vec<u64> = env
             .storage()
             .persistent()
             .get(&DataKey::SellerOffers(seller))
             .unwrap_or_else(|| Vec::new(&env));
-        let start = (page as usize) * page_size;
+        let len = all_ids.len();
+        if start >= len {
+            return Vec::new(&env);
+        }
         let mut result = Vec::new(&env);
-        let end = start.saturating_add(page_size).min(all_ids.len() as usize);
+        let end = start.saturating_add(page_size).min(len);
         for i in start..end {
-            result.push_back(all_ids.get(i as u32).unwrap());
+            result.push_back(all_ids.get(i).unwrap());
         }
         result
     }
@@ -2015,15 +2026,22 @@ impl Marketplace {
         page: u32,
         page_size: u32,
     ) -> Vec<u64> {
-        let page_size = page_size.min(50) as usize;
+        let page_size = page_size.min(50);
+        if page_size == 0 {
+            return Vec::new(&env);
+        }
+        let Some(start) = page.checked_mul(page_size) else {
+            return Vec::new(&env);
+        };
         let all_active = Self::get_active_offers_by_seller(env.clone(), seller);
-        let start = (page as usize) * page_size;
+        let len = all_active.len();
+        if start >= len {
+            return Vec::new(&env);
+        }
         let mut result = Vec::new(&env);
-        let end = start
-            .saturating_add(page_size)
-            .min(all_active.len() as usize);
+        let end = start.saturating_add(page_size).min(len);
         for i in start..end {
-            result.push_back(all_active.get(i as u32).unwrap());
+            result.push_back(all_active.get(i).unwrap());
         }
         result
     }
@@ -3883,6 +3901,69 @@ mod tests {
         // With no offers, page_size=100 should return empty (capped at 50, but still 0 items)
         let result = client.list_active_offers(&0, &100);
         assert_eq!(result.len(), 0);
+    }
+
+    #[test]
+    fn test_list_active_offers_pagination_boundaries() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, registry, credit_id) = setup_with_registry(&env);
+        let registry_client =
+            carbonchain_credit_registry::CreditRegistryClient::new(&env, &registry.id);
+
+        let split_nonce = registry_client.get_nonce(&seller);
+        let (credit_1, remaining) =
+            registry_client.split_credit(&seller, &credit_id, &300_000, &split_nonce);
+        let split_nonce = registry_client.get_nonce(&seller);
+        let (credit_2, credit_3) =
+            registry_client.split_credit(&seller, &remaining, &400_000, &split_nonce);
+
+        let credits = [credit_1, credit_2, credit_3];
+        let mut offer_ids = [0u64; 3];
+        for (index, credit) in credits.iter().enumerate() {
+            let nonce = client.get_nonce(&seller);
+            offer_ids[index] = client.create_offer(
+                &seller,
+                credit,
+                &10_000_000,
+                &100_000,
+                &registry.id,
+                &None,
+                &nonce,
+            );
+        }
+
+        let first_page = client.list_active_offers(&0, &2);
+        assert_eq!(first_page.len(), 2);
+        assert_eq!(first_page.get(0).unwrap(), offer_ids[0]);
+        assert_eq!(first_page.get(1).unwrap(), offer_ids[1]);
+
+        let second_page = client.list_active_offers(&1, &2);
+        assert_eq!(second_page.len(), 1);
+        assert_eq!(second_page.get(0).unwrap(), offer_ids[2]);
+
+        let second_page_single = client.list_active_offers(&1, &1);
+        assert_eq!(second_page_single.len(), 1);
+        assert_eq!(second_page_single.get(0).unwrap(), offer_ids[1]);
+
+        assert!(client.list_active_offers(&3, &1).is_empty());
+    }
+
+    #[test]
+    fn test_pagination_overflow_and_zero_page_size() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, _registry, _credit_id) = setup_with_registry(&env);
+
+        for (page, page_size) in [(u32::MAX, 1), (u32::MAX, 0), (u32::MAX, u32::MAX), (0, 0)] {
+            assert!(client.list_active_offers(&page, &page_size).is_empty());
+            assert!(client
+                .list_offers_by_seller_paginated(&seller, &page, &page_size)
+                .is_empty());
+            assert!(client
+                .list_active_offers_by_seller(&seller, &page, &page_size)
+                .is_empty());
+        }
     }
 
     // ── Issue #497: get_active_offers / get_active_offers_paginated tests ────
