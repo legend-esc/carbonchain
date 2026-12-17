@@ -82,7 +82,6 @@ All contracts use Soroban's two primary ledger storage tiers:
 | `AuditLogCount` | Instance | `u64` | Monotonic counter for `AuditLog` entries. |
 | `SessionCount` | Instance | `u64` | Monotonic counter for `Session` IDs (separate from `AuditLogCount`). |
 | `NextVerifierId` | Instance | `u32` | Counter for assigning compact numeric `VerifierId`s. |
-| `PendingCredits` | Instance | `Vec<BytesN<32>>` | Global list of credit IDs currently in `Pending` status. |
 | `TotalCredits` | Instance | `u64` | Total credits ever submitted (O(1) count). |
 | `MinStake` | Instance | `i128` | Minimum stake required to register as a verifier. |
 | `ApprovedStakeToken` | Instance | `Address` | SAC token contract accepted for verifier staking. |
@@ -91,8 +90,12 @@ All contracts use Soroban's two primary ledger storage tiers:
 | `Project(String)` | Persistent | `ProjectMetadata` | Project profile metadata keyed by `project_id`. |
 | `ProjectCredits(String)` | Persistent | `Vec<BytesN<32>>` | Credit IDs associated with a `project_id`. |
 | `CreditByProjectVintage(String, u32)` | Persistent | `Vec<BytesN<32>>` | Credits indexed by `(project_id, vintage_year)`. |
-| `CreditsByOwner(Address)` | Persistent | `Vec<BytesN<32>>` / paged | Credits owned by `Address`. |
-| `PendingCreditsByVerifier(Address)` | Persistent | `Vec<BytesN<32>>` / paged | Pending credits assigned to a verifier. |
+| `CreditsByOwner(Address)` | Persistent | `Vec<BytesN<32>>` (page 0, max 20) | First page of the credit index owned by `Address`. |
+| `PendingCreditsByVerifier(Address)` | Persistent | `Vec<BytesN<32>>` (page 0, max 20) | First page of pending credits assigned to a verifier. |
+| `PendingCredits` | Persistent | `Vec<BytesN<32>>` (page 0, max 20) | First page of the global pending-credit index. Legacy instance data is migrated lazily. |
+| `CreditsByOwnerPage(Address, u32)` | Persistent | `Vec<BytesN<32>>` (max 20) | Additional owner credit index pages (page index >= 1). |
+| `PendingCreditsByVerifierPage(Address, u32)` | Persistent | `Vec<BytesN<32>>` (max 20) | Additional verifier pending-credit pages (page index >= 1). |
+| `PendingCreditsPage(u32)` | Persistent | `Vec<BytesN<32>>` (max 20) | Additional global pending-credit pages (page index >= 1). |
 | `CreditApprovals(BytesN<32>)` | Persistent | `Vec<Address>` / bitmap | Verifiers who have approved a given `credit_id`. |
 | `CreditVerifiers(BytesN<32>)` | Persistent | `Vec<Address>` | Snapshot of verifiers assigned at submission time. |
 | `Dispute(BytesN<32>)` | Persistent | Dispute struct | Dispute evidence and metadata keyed by `credit_id`. |

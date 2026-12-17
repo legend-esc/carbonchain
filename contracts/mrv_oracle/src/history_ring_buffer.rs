@@ -62,6 +62,35 @@ impl HistoryRingBuffer {
         out
     }
 
+    /// Mark the newest reading recorded at `timestamp` as disputed.
+    /// Returns the updated point when a matching reading exists.
+    pub fn mark_disputed_by_timestamp(
+        slots: &mut Map<u32, MrvDataPoint>,
+        meta: &RingBufferMeta,
+        timestamp: u64,
+    ) -> Option<MrvDataPoint> {
+        let start = if meta.count < HISTORY_CAPACITY {
+            0
+        } else {
+            meta.head
+        };
+        let mut matched_slot = None;
+        for i in 0..meta.count {
+            let idx = (start + i) % HISTORY_CAPACITY;
+            if let Some(point) = slots.get(idx) {
+                if point.recorded_at == timestamp {
+                    matched_slot = Some(idx);
+                }
+            }
+        }
+
+        let slot = matched_slot?;
+        let mut point = slots.get(slot)?;
+        point.disputed = true;
+        slots.set(slot, point.clone());
+        Some(point)
+    }
+
     /// One-time migration: convert an existing Vec<MrvDataPoint> (old storage
     /// format) into ring-buffer slots + meta, keeping only the most recent
     /// HISTORY_CAPACITY entries.

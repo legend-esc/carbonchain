@@ -72,6 +72,18 @@ is rejected with `InvalidPrice`. Both purchase paths deliver exactly the
 listed quantity; if the backing credit is larger, a full fill returns its
 unlisted excess to the seller. Payment, splits, and transfers are atomic.
 
+## Offer cancellation lockups
+
+The existing creation entry points default to no cancellation lockup. Existing
+stored offers without the `lockup_until` field decode with no lockup.
+
+`create_offer_with_lockup` accepts the same parameters as
+`create_offer_with_minimum`, with `lockup_ledgers: Option<u64>` before the
+nonce. The duration is added to the current ledger sequence and stored in
+`lockup_until`. Durations above `MAX_LOCKUP_LEDGERS` (6,307,200 ledgers) are
+rejected with `InvalidLockup` (322). `cancel_offer` returns `OfferLocked`
+(319) until the stored lockup ledger has been reached.
+
 ## Retirement batch event
 
 Each successful `batch_retire` publishes one `RetirementBatchProcessed`

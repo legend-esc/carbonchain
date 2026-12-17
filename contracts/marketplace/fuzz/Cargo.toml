@@ -15,6 +15,10 @@ libfuzzer-sys = "0.4"
 soroban-sdk = { version = "=26.0.1", features = ["testutils"] }
 carbonchain-marketplace = { path = ".." }
 carbonchain-credit-registry = { path = "../../credit_registry", features = ["testutils"] }
+# Pin the fuzz workspace to the rand_core 0.6 stack expected by
+# soroban-env-host 26.1.3's testutils PRNG. Keep this unconditional so
+# dependency resolution cannot pick a newer ed25519-dalek for another target.
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["alloc", "rand_core"] }
 
 [[bin]]
 name = "offer_matching"

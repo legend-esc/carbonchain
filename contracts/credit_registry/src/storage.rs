@@ -11,6 +11,7 @@ pub const TTL_THRESHOLD: u32 = MIN_TTL / 2;
 
 pub fn set_version(env: &Env, version: u32) {
     env.storage().instance().set(&DataKey::Version, &version);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 pub fn get_version(env: &Env) -> u32 {
@@ -83,6 +84,7 @@ pub fn get_next_verifier_id(env: &Env) -> u32 {
 
 pub fn set_next_verifier_id(env: &Env, id: u32) {
     env.storage().instance().set(&DataKey::NextVerifierId, &id);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 /// Append a credit id to the per-project index.
@@ -192,7 +194,7 @@ pub const NONCE_WINDOW: u64 = 16;
 pub fn consume_nonce(env: &Env, addr: &Address, submitted: u64) -> bool {
     let current = get_nonce(env, addr);
     // Reject nonces that are behind the window or beyond it.
-    if submitted < current || submitted >= current + NONCE_WINDOW {
+    if submitted < current || submitted >= current.saturating_add(NONCE_WINDOW) {
         return false;
     }
     let offset = (submitted - current) as u32; // 0..NONCE_WINDOW-1
@@ -210,7 +212,7 @@ pub fn consume_nonce(env: &Env, addr: &Address, submitted: u64) -> bool {
     while (advance as u64) < NONCE_WINDOW && (bitmap & (1u64 << advance)) != 0 {
         advance += 1;
     }
-    let new_current = current + advance as u64;
+    let new_current = current.saturating_add(advance as u64);
     bitmap >>= advance;
     let key = DataKey::Nonce(addr.clone());
     env.storage().persistent().set(&key, &new_current);
@@ -384,16 +386,31 @@ pub fn get_session(env: &Env, session_id: &BytesN<32>) -> Option<Session> {
 }
 
 pub fn get_session_op_count(env: &Env, session_id: &BytesN<32>) -> u64 {
-    env.storage()
+    let session_count = get_session(env, session_id)
+        .map(|session| session.operation_count)
+        .unwrap_or(0u64);
+    let legacy_count = env
+        .storage()
         .persistent()
         .get(&DataKey::SessionOpCount(session_id.clone()))
-        .unwrap_or(0u64)
+        .unwrap_or(0u64);
+    session_count.max(legacy_count)
 }
 
 pub fn increment_session_op_count(env: &Env, session_id: &BytesN<32>) {
-    let count = get_session_op_count(env, session_id);
+    let Some(mut session) = get_session(env, session_id) else {
+        return;
+    };
+    let legacy_count = env
+        .storage()
+        .persistent()
+        .get(&DataKey::SessionOpCount(session_id.clone()))
+        .unwrap_or(0u64);
+    let count = session.operation_count.max(legacy_count).saturating_add(1);
+    session.operation_count = count;
+    set_session(env, session_id, &session);
     let key = DataKey::SessionOpCount(session_id.clone());
-    env.storage().persistent().set(&key, &(count + 1));
+    env.storage().persistent().set(&key, &count);
     env.storage()
         .persistent()
         .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
@@ -425,6 +442,7 @@ pub fn consume_session_count(env: &Env) -> u64 {
     env.storage()
         .instance()
         .set(&DataKey::SessionCount, &(count + 1));
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
     count
 }
 
@@ -443,106 +461,165 @@ pub fn append_audit_log(env: &Env, entry: &AuditLogEntry) -> BytesN<32> {
     env.storage()
         .instance()
         .set(&DataKey::AuditLogCount, &(count + 1));
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
     log_id
 }
 
-// ── Bounded CreditsByOwner / PendingCreditsByVerifier ──────────────────────────
+// ── Paged persistent indexes ───────────────────────────────────────────────────
 
 const OWNER_PAGE_SIZE: u32 = 20;
 const PENDING_PAGE_SIZE: u32 = 20;
 
-pub fn add_credit_to_owner(env: &Env, owner: &Address, credit_id: &BytesN<32>) {
-    let key = DataKey::CreditsByOwner(owner.clone());
-    let mut list: Vec<BytesN<32>> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| Vec::new(env));
-    if list.len() >= OWNER_PAGE_SIZE {
-        let _ = list.pop_front();
+fn owner_page_key(owner: &Address, page: u32) -> DataKey {
+    if page == 0 {
+        DataKey::CreditsByOwner(owner.clone())
+    } else {
+        DataKey::CreditsByOwnerPage(owner.clone(), page)
     }
+}
+
+fn verifier_pending_page_key(verifier: &Address, page: u32) -> DataKey {
+    if page == 0 {
+        DataKey::PendingCreditsByVerifier(verifier.clone())
+    } else {
+        DataKey::PendingCreditsByVerifierPage(verifier.clone(), page)
+    }
+}
+
+fn pending_page_key(page: u32) -> DataKey {
+    if page == 0 {
+        DataKey::PendingCredits
+    } else {
+        DataKey::PendingCreditsPage(page)
+    }
+}
+
+fn get_paged_credits<F>(env: &Env, mut page_key: F) -> Vec<BytesN<32>>
+where
+    F: FnMut(u32) -> DataKey,
+{
+    let mut credits: Vec<BytesN<32>> = Vec::new(env);
+    let mut page = 0u32;
+    loop {
+        let key = page_key(page);
+        match env.storage().persistent().get::<_, Vec<BytesN<32>>>(&key) {
+            Some(entries) => {
+                for id in entries.iter() {
+                    credits.push_back(id);
+                }
+            }
+            None => break,
+        }
+        page = page.saturating_add(1);
+    }
+    credits
+}
+
+fn add_credit_to_paged_index<F>(env: &Env, page_size: u32, mut page_key: F, credit_id: &BytesN<32>)
+where
+    F: FnMut(u32) -> DataKey,
+{
+    let mut page = 0u32;
+    let mut last_page: Option<(DataKey, Vec<BytesN<32>>)> = None;
+
+    loop {
+        let key = page_key(page);
+        match env.storage().persistent().get::<_, Vec<BytesN<32>>>(&key) {
+            Some(list) => {
+                last_page = Some((key, list));
+                page = page.saturating_add(1);
+            }
+            None => break,
+        }
+    }
+
+    let (key, mut list) = match last_page {
+        Some((last_key, last_list)) if last_list.len() < page_size => (last_key, last_list),
+        Some(_) => (page_key(page), Vec::new(env)),
+        None => (page_key(0), Vec::new(env)),
+    };
     list.push_back(credit_id.clone());
     env.storage().persistent().set(&key, &list);
     env.storage()
         .persistent()
         .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+}
+
+fn remove_credit_from_paged_index<F>(env: &Env, mut page_key: F, credit_id: &BytesN<32>)
+where
+    F: FnMut(u32) -> DataKey,
+{
+    let mut page = 0u32;
+    loop {
+        let key = page_key(page);
+        let Some(existing) = env.storage().persistent().get::<_, Vec<BytesN<32>>>(&key) else {
+            break;
+        };
+
+        let mut updated: Vec<BytesN<32>> = Vec::new(env);
+        let mut removed = false;
+        for id in existing.iter() {
+            if id == *credit_id {
+                removed = true;
+            } else {
+                updated.push_back(id);
+            }
+        }
+
+        if removed {
+            let next_page_exists = env
+                .storage()
+                .persistent()
+                .has(&page_key(page.saturating_add(1)));
+            if updated.is_empty() && !next_page_exists {
+                env.storage().persistent().remove(&key);
+                break;
+            }
+            env.storage().persistent().set(&key, &updated);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+        }
+        page = page.saturating_add(1);
+    }
+}
+
+pub fn add_credit_to_owner(env: &Env, owner: &Address, credit_id: &BytesN<32>) {
+    add_credit_to_paged_index(
+        env,
+        OWNER_PAGE_SIZE,
+        |page| owner_page_key(owner, page),
+        credit_id,
+    );
 }
 
 pub fn get_credits_by_owner(env: &Env, owner: &Address) -> Vec<BytesN<32>> {
-    env.storage()
-        .persistent()
-        .get(&DataKey::CreditsByOwner(owner.clone()))
-        .unwrap_or_else(|| Vec::new(env))
+    get_paged_credits(env, |page| owner_page_key(owner, page))
 }
 
 pub fn remove_credit_from_owner(env: &Env, owner: &Address, credit_id: &BytesN<32>) {
-    let key = DataKey::CreditsByOwner(owner.clone());
-    let existing: Vec<BytesN<32>> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| Vec::new(env));
-    let mut updated: Vec<BytesN<32>> = Vec::new(env);
-    for id in existing.iter() {
-        if id != *credit_id {
-            updated.push_back(id);
-        }
-    }
-    if updated.is_empty() {
-        env.storage().persistent().remove(&key);
-    } else {
-        env.storage().persistent().set(&key, &updated);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
-    }
+    remove_credit_from_paged_index(env, |page| owner_page_key(owner, page), credit_id);
 }
 
 pub fn add_pending_credit_to_verifier(env: &Env, verifier: &Address, credit_id: &BytesN<32>) {
-    let key = DataKey::PendingCreditsByVerifier(verifier.clone());
-    let mut list: Vec<BytesN<32>> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| Vec::new(env));
-    if list.len() >= PENDING_PAGE_SIZE {
-        let _ = list.pop_front();
-    }
-    list.push_back(credit_id.clone());
-    env.storage().persistent().set(&key, &list);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+    add_credit_to_paged_index(
+        env,
+        PENDING_PAGE_SIZE,
+        |page| verifier_pending_page_key(verifier, page),
+        credit_id,
+    );
 }
 
 pub fn get_pending_credits_by_verifier(env: &Env, verifier: &Address) -> Vec<BytesN<32>> {
-    env.storage()
-        .persistent()
-        .get(&DataKey::PendingCreditsByVerifier(verifier.clone()))
-        .unwrap_or_else(|| Vec::new(env))
+    get_paged_credits(env, |page| verifier_pending_page_key(verifier, page))
 }
 
 pub fn remove_pending_credit_from_verifier(env: &Env, verifier: &Address, credit_id: &BytesN<32>) {
-    let key = DataKey::PendingCreditsByVerifier(verifier.clone());
-    let list: Vec<BytesN<32>> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| Vec::new(env));
-    let mut new_list: Vec<BytesN<32>> = Vec::new(env);
-    for id in list.iter() {
-        if id != *credit_id {
-            new_list.push_back(id.clone());
-        }
-    }
-    if new_list.is_empty() {
-        env.storage().persistent().remove(&key);
-    } else {
-        env.storage().persistent().set(&key, &new_list);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
-    }
+    remove_credit_from_paged_index(
+        env,
+        |page| verifier_pending_page_key(verifier, page),
+        credit_id,
+    );
 }
 
 pub fn get_audit_log(env: &Env, log_id: &BytesN<32>) -> Option<AuditLogEntry> {
@@ -553,7 +630,7 @@ pub fn get_audit_log(env: &Env, log_id: &BytesN<32>) -> Option<AuditLogEntry> {
 
 // ── Verifier service capability helpers ──────────────────────────────────────
 
-/// Returns `true` only when `verifier` has been explicitly granted `service`.
+/// Returns whether `verifier` is allowed to perform `service`.
 ///
 /// # Semantics (#673)
 /// - **Not configured** (no `VerifierServices` key): returns `true` — unconfigured
@@ -595,6 +672,7 @@ pub fn increment_total_credits(env: &Env) {
     env.storage()
         .instance()
         .set(&DataKey::TotalCredits, &(count + 1));
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 // ── Verifier services ─────────────────────────────────────────────────────────
@@ -615,31 +693,6 @@ pub fn get_verifier_services_for(env: &Env, verifier: &Address) -> Vec<ServiceTy
         .persistent()
         .get(&DataKey::VerifierServices(verifier.clone()))
         .unwrap_or_else(|| Vec::new(env))
-}
-
-/// Returns `true` if the verifier has at least one service configured AND
-/// `ServiceType::CreditApproval` is among them, OR if the verifier has no
-/// service configuration at all (open-capability assumption).
-///
-/// The "no config → allow all" semantic lets existing verifiers continue to
-/// work before they have configured their services.
-pub fn verifier_has_credit_approval(env: &Env, verifier: &Address) -> bool {
-    let key = DataKey::VerifierServices(verifier.clone());
-    // No entry at all → open capability: allow everything
-    if !env.storage().persistent().has(&key) {
-        return true;
-    }
-    let services: Vec<ServiceType> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or_else(|| Vec::new(env));
-    // Empty list stored → open capability (shouldn't happen via the contract API,
-    // but guard defensively)
-    if services.is_empty() {
-        return true;
-    }
-    services.contains(ServiceType::CreditApproval)
 }
 
 // ── Verifier staking (issue #565) ─────────────────────────────────────────────
@@ -663,6 +716,7 @@ pub fn get_min_stake(env: &Env) -> i128 {
 
 pub fn set_min_stake(env: &Env, amount: i128) {
     env.storage().instance().set(&DataKey::MinStake, &amount);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 pub fn get_verifier_stake(env: &Env, verifier: &Address) -> i128 {
@@ -762,34 +816,59 @@ pub fn remove_credit_verifiers(env: &Env, credit_id: &BytesN<32>) {
 
 // ── Pending credits index ────────────────────────────────────────────────────
 
-pub fn get_pending_credits(env: &Env) -> Vec<BytesN<32>> {
-    env.storage()
+fn migrate_legacy_pending_credits(env: &Env) {
+    let Some(legacy) = env
+        .storage()
         .instance()
-        .get(&DataKey::PendingCredits)
-        .unwrap_or_else(|| Vec::new(env))
+        .get::<_, Vec<BytesN<32>>>(&DataKey::PendingCredits)
+    else {
+        return;
+    };
+
+    env.storage().instance().remove(&DataKey::PendingCredits);
+    if env.storage().persistent().has(&pending_page_key(0)) {
+        for id in legacy.iter() {
+            add_credit_to_paged_index(env, PENDING_PAGE_SIZE, pending_page_key, &id);
+        }
+        return;
+    }
+
+    let mut page = 0u32;
+    let mut list: Vec<BytesN<32>> = Vec::new(env);
+    for id in legacy.iter() {
+        list.push_back(id);
+        if list.len() == PENDING_PAGE_SIZE {
+            let key = pending_page_key(page);
+            env.storage().persistent().set(&key, &list);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+            page = page.saturating_add(1);
+            list = Vec::new(env);
+        }
+    }
+    if !list.is_empty() {
+        let key = pending_page_key(page);
+        env.storage().persistent().set(&key, &list);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+    }
+}
+
+pub fn get_pending_credits(env: &Env) -> Vec<BytesN<32>> {
+    migrate_legacy_pending_credits(env);
+    get_paged_credits(env, pending_page_key)
 }
 
 pub fn add_to_pending_credits(env: &Env, credit_id: &BytesN<32>) {
-    let mut pending = get_pending_credits(env);
-    pending.push_back(credit_id.clone());
-    env.storage()
-        .instance()
-        .set(&DataKey::PendingCredits, &pending);
-    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
+    migrate_legacy_pending_credits(env);
+    add_credit_to_paged_index(env, PENDING_PAGE_SIZE, pending_page_key, credit_id);
 }
 
 pub fn remove_from_pending_credits(env: &Env, credit_id: &BytesN<32>) {
-    let pending = get_pending_credits(env);
-    let mut updated: Vec<BytesN<32>> = Vec::new(env);
-    for id in pending.iter() {
-        if id != *credit_id {
-            updated.push_back(id);
-        }
-    }
-    env.storage()
-        .instance()
-        .set(&DataKey::PendingCredits, &updated);
-    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
+    migrate_legacy_pending_credits(env);
+    remove_credit_from_paged_index(env, pending_page_key, credit_id);
 }
 /// Default age limit for new registries and existing registries without a setting.
 pub const DEFAULT_MAX_VINTAGE_AGE: u32 = 15;
@@ -805,4 +884,5 @@ pub fn set_max_vintage_age(env: &Env, years: u32) {
     env.storage()
         .instance()
         .set(&DataKey::MaxVintageAge, &years);
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
