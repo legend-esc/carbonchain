@@ -1856,13 +1856,17 @@ impl CreditRegistry {
             // Also clear any partial approvals that accumulated while Pending.
             remove_credit_approvals(&env, &credit_id);
         }
+        let dispute_key = DataKey::Dispute(credit_id.clone());
         env.storage().persistent().set(
-            &DataKey::Dispute(credit_id.clone()),
+            &dispute_key,
             &Dispute {
                 evidence_ipfs_hash: evidence_ipfs_hash.clone(),
                 previous_status,
             },
         );
+        env.storage()
+            .persistent()
+            .extend_ttl(&dispute_key, TTL_THRESHOLD, MIN_TTL);
         CreditDisputed {
             disputer,
             credit_id,
