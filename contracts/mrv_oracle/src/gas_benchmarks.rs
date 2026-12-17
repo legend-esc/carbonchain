@@ -168,7 +168,8 @@ fn bench_get_mrv_aggregate() {
 
 #[test]
 fn bench_dispute_reading() {
-    let (env, client, _registry_id, _oracle, admin) = setup();
+    let (env, client, registry_id, oracle, admin) = setup();
+    record_readings(&env, &client, &registry_id, &oracle, 1);
     let project_id = String::from_str(&env, "PROJ-001");
     let reason = String::from_str(&env, "benchmark dispute");
 
