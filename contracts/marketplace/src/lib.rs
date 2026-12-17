@@ -12,6 +12,8 @@ const MIN_TTL: u32 = 6_307_200;
 const TTL_THRESHOLD: u32 = MIN_TTL / 2;
 /// Maximum platform fee: 10 percent.
 pub const MAX_FEE_BPS: u32 = 1_000;
+/// Maximum offer cancellation lockup, expressed in ledgers (~1 year at 5s/ledger).
+pub const MAX_LOCKUP_LEDGERS: u64 = MIN_TTL as u64;
 
 /// Cross-contract type stubs for the credit registry's types.
 /// Must match `carbonchain_credit_registry::types` for invoke_contract deserialization.
@@ -682,6 +684,7 @@ impl Marketplace {
             registry_id,
             expires_at,
             None,
+            None,
             nonce,
         )
     }
@@ -725,6 +728,7 @@ impl Marketplace {
             registry_id,
             expires_at,
             None,
+            None,
             nonce,
         )
     }
@@ -759,6 +763,46 @@ impl Marketplace {
             registry_id,
             expires_at,
             min_purchase_tonnes,
+            None,
+            nonce,
+        )
+    }
+
+    /// Create an XLM or SAC offer with optional minimum order size and cancellation lockup.
+    ///
+    /// `lockup_ledgers` is a duration in ledgers from the current ledger sequence.
+    /// Cancellation is rejected with [`MarketplaceError::OfferLocked`] until that
+    /// ledger has been reached. Durations above [`MAX_LOCKUP_LEDGERS`] are rejected
+    /// with [`MarketplaceError::InvalidLockup`].
+    pub fn create_offer_with_lockup(
+        env: Env,
+        seller: Address,
+        credit_id: BytesN<32>,
+        price_amount: i128,
+        price_asset: AssetType,
+        tonnes: i128,
+        registry_id: Address,
+        expires_at: Option<u64>,
+        min_purchase_tonnes: Option<i128>,
+        lockup_ledgers: Option<u64>,
+        nonce: u64,
+    ) -> Result<u64, MarketplaceError> {
+        if let AssetType::Asset(ref sac) = price_asset {
+            if !Self::is_token_allowed(&env, sac) {
+                return Err(MarketplaceError::InvalidToken);
+            }
+        }
+        Self::create_offer_internal(
+            env,
+            seller,
+            credit_id,
+            price_amount,
+            price_asset,
+            tonnes,
+            registry_id,
+            expires_at,
+            min_purchase_tonnes,
+            lockup_ledgers,
             nonce,
         )
     }
@@ -775,6 +819,7 @@ impl Marketplace {
         registry_id: Address,
         expires_at: Option<u64>,
         min_purchase_tonnes: Option<i128>,
+        lockup_ledgers: Option<u64>,
         nonce: u64,
     ) -> Result<u64, MarketplaceError> {
         if Self::is_paused(&env) {
@@ -795,6 +840,17 @@ impl Marketplace {
                 return Err(MarketplaceError::InvalidTonnes);
             }
         }
+        let lockup_until = match lockup_ledgers {
+            Some(ledgers) if ledgers > MAX_LOCKUP_LEDGERS => {
+                return Err(MarketplaceError::InvalidLockup)
+            }
+            Some(ledgers) => Some(
+                u64::from(env.ledger().sequence())
+                    .checked_add(ledgers)
+                    .ok_or(MarketplaceError::Overflow)?,
+            ),
+            None => None,
+        };
 
         let min_price: i128 = env
             .storage()
@@ -870,7 +926,7 @@ impl Marketplace {
             created_at: env.ledger().timestamp(),
             expires_at,
             min_purchase_tonnes,
-            lockup_until: None,
+            lockup_until,
         };
 
         env.storage()
@@ -1904,6 +1960,14 @@ impl Marketplace {
             .persistent()
             .extend_ttl(&DataKey::TotalVolumeTokens, TTL_THRESHOLD, MIN_TTL);
 
+        OfferFilled {
+            buyer,
+            seller: offer.seller.clone(),
+            offer_id,
+            price_xlm: price,
+        }
+        .publish(&env);
+
         Ok(())
     }
 
@@ -2048,18 +2112,22 @@ impl Marketplace {
 
     // ── Internal ─────────────────────────────────────────────────────────────
 
-    /// Decode pre-upgrade offer records with an absent minimum as None.
+    /// Decode pre-upgrade offer records with absent optional fields as None.
     /// Soroban's derived struct decoder otherwise requires every map key, even
     /// for Option fields. All offer reads go through this compatibility path.
     fn load_offer(env: &Env, offer_id: u64) -> Option<Offer> {
         let mut fields: Map<Symbol, Val> =
             env.storage().persistent().get(&DataKey::Offer(offer_id))?;
-        let key = Symbol::new(env, "min_purchase_tonnes");
-        if !fields.contains_key(key.clone()) {
-            fields.set(key, Option::<i128>::None.into_val(env));
+        let min_key = Symbol::new(env, "min_purchase_tonnes");
+        if !fields.contains_key(min_key.clone()) {
+            fields.set(min_key, Option::<i128>::None.into_val(env));
+        }
+        let lockup_key = Symbol::new(env, "lockup_until");
+        if !fields.contains_key(lockup_key.clone()) {
+            fields.set(lockup_key, Option::<u64>::None.into_val(env));
         }
         let val: Val = fields.into_val(env);
-        Some(Offer::try_from_val(env, &val).unwrap())
+        Offer::try_from_val(env, &val).ok()
     }
 
     /// Increment `ActiveOffersCount` by one. Called when a new active offer is created.
@@ -2949,7 +3017,7 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_offer_without_minimum_remains_readable_and_buyable() {
+    fn test_legacy_offer_without_optional_fields_remains_readable_and_buyable() {
         let env = Env::default();
         env.mock_all_auths();
         let (client, seller, _, registry, credit_id, token) = setup_with_token(&env);
@@ -2968,13 +3036,74 @@ mod tests {
             let mut fields: Map<Symbol, Val> =
                 env.storage().persistent().get(&DataKey::Offer(id)).unwrap();
             fields.remove(Symbol::new(&env, "min_purchase_tonnes"));
+            fields.remove(Symbol::new(&env, "lockup_until"));
             env.storage().persistent().set(&DataKey::Offer(id), &fields);
         });
-        assert_eq!(client.get_offer(&id).min_purchase_tonnes, None);
+        let offer = client.get_offer(&id);
+        assert_eq!(offer.min_purchase_tonnes, None);
+        assert_eq!(offer.lockup_until, None);
         assert!(client.list_active_offers(&0, &25).contains(id));
         client.buy_offer(&buyer, &id, &registry.id, &token.address, &0);
         assert_eq!(registry.get_credit(&credit_id).owner, buyer);
         assert!(!client.get_offer(&id).active);
+    }
+
+    #[test]
+    fn test_lockup_blocks_cancellation_until_expired() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_sequence_number(100);
+        let (client, seller, _, registry, credit_id) = setup_with_registry(&env);
+        let lockup_ledgers = 50u64;
+        let offer_id = client.create_offer_with_lockup(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &AssetType::Native,
+            &500_000,
+            &registry.id,
+            &None,
+            &None,
+            &Some(lockup_ledgers),
+            &client.get_nonce(&seller),
+        );
+        assert_eq!(client.get_offer(&offer_id).lockup_until, Some(150));
+
+        let nonce = client.get_nonce(&seller);
+        assert_eq!(
+            client.try_cancel_offer(&seller, &offer_id, &registry.id, &nonce),
+            Err(Ok(MarketplaceError::OfferLocked))
+        );
+        assert_eq!(client.get_nonce(&seller), nonce);
+        assert!(client.get_offer(&offer_id).active);
+
+        env.ledger().set_sequence_number(150);
+        client.cancel_offer(&seller, &offer_id, &registry.id, &nonce);
+        assert!(!client.get_offer(&offer_id).active);
+    }
+
+    #[test]
+    fn test_create_offer_with_lockup_rejects_above_upper_bound() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _, registry, credit_id) = setup_with_registry(&env);
+        let nonce = client.get_nonce(&seller);
+        let result = client.try_create_offer_with_lockup(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &AssetType::Native,
+            &500_000,
+            &registry.id,
+            &None,
+            &None,
+            &Some(MAX_LOCKUP_LEDGERS + 1),
+            &nonce,
+        );
+        assert_eq!(result, Err(Ok(MarketplaceError::InvalidLockup)));
+        assert_eq!(client.get_nonce(&seller), nonce);
+        assert_eq!(registry.get_credit(&credit_id).owner, seller);
+        assert_eq!(client.offer_count(), 0);
     }
 
     #[test]
@@ -4245,6 +4374,89 @@ mod tests {
     }
 
     #[test]
+    fn test_offer_filled_event_emitted_on_full_fill() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _, registry, credit_id, token) = setup_with_token(&env);
+        let buyer = Address::generate(&env);
+        let price = 10_000_000i128;
+        token.set_balance(&buyer, &price);
+        let offer_id = client.create_offer(
+            &seller,
+            &credit_id,
+            &price,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+
+        client.buy_offer(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &client.get_nonce(&buyer),
+        );
+
+        let expected = OfferFilled {
+            buyer,
+            seller,
+            offer_id,
+            price_xlm: price,
+        };
+        let events = env.events().all();
+        assert!(events
+            .events()
+            .contains(&expected.to_xdr(&env, &client.address)));
+        assert!(!client.get_offer(&offer_id).active);
+    }
+
+    #[test]
+    fn test_offer_filled_event_emitted_on_partial_fill() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _, registry, credit_id, token) = setup_with_token(&env);
+        let buyer = Address::generate(&env);
+        let price = 10_000_000i128;
+        token.set_balance(&buyer, &price);
+        let offer_id = client.create_offer_with_minimum(
+            &seller,
+            &credit_id,
+            &price,
+            &AssetType::Native,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &Some(100_000),
+            &client.get_nonce(&seller),
+        );
+
+        client.buy_offer_quantity(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &400_000,
+            &client.get_nonce(&buyer),
+        );
+
+        let expected = OfferFilled {
+            buyer,
+            seller,
+            offer_id,
+            price_xlm: 4_000_000,
+        };
+        let events = env.events().all();
+        assert!(events
+            .events()
+            .contains(&expected.to_xdr(&env, &client.address)));
+        let remaining = client.get_offer(&offer_id);
+        assert!(remaining.active);
+        assert_eq!(remaining.tonnes, 600_000);
+    }
+
+    #[test]
     fn test_buy_offer_removes_from_active_index() {
         let env = Env::default();
         env.mock_all_auths();
@@ -4391,9 +4603,9 @@ mod tests {
 
     #[test]
     fn test_error_codes_in_300_range() {
-        // Verify every variant is within the documented 300-313 band so that
-        // codes never collide with credit_registry (100-130), retirement
-        // (200-209), or mrv_oracle (400-409).
+        // Verify every variant is within the documented 300-399 band so that
+        // codes never collide with credit_registry (100-136), retirement
+        // (200-210), or mrv_oracle (400-409).
         assert_eq!(MarketplaceError::OfferNotFound as u32, 300);
         assert_eq!(MarketplaceError::Unauthorized as u32, 301);
         assert_eq!(MarketplaceError::InvalidPrice as u32, 302);
@@ -4408,9 +4620,18 @@ mod tests {
         assert_eq!(MarketplaceError::AlreadyInitialized as u32, 311);
         assert_eq!(MarketplaceError::InsufficientFunds as u32, 312);
         assert_eq!(MarketplaceError::EscrowFailed as u32, 313);
+        assert_eq!(MarketplaceError::CreditNotFound as u32, 314);
+        assert_eq!(MarketplaceError::InvalidRegistry as u32, 315);
+        assert_eq!(MarketplaceError::InvalidToken as u32, 316);
+        assert_eq!(MarketplaceError::InvalidExpiry as u32, 317);
+        assert_eq!(MarketplaceError::InvalidFee as u32, 318);
+        assert_eq!(MarketplaceError::OfferLocked as u32, 319);
+        assert_eq!(MarketplaceError::BelowMinimumQuantity as u32, 320);
+        assert_eq!(MarketplaceError::InvalidOfferId as u32, 321);
+        assert_eq!(MarketplaceError::InvalidLockup as u32, 322);
 
         // Ensure all codes fall within the expected band (300–399).
-        let all_codes: [u32; 14] = [
+        let all_codes: [u32; 23] = [
             MarketplaceError::OfferNotFound as u32,
             MarketplaceError::Unauthorized as u32,
             MarketplaceError::InvalidPrice as u32,
@@ -4425,6 +4646,15 @@ mod tests {
             MarketplaceError::AlreadyInitialized as u32,
             MarketplaceError::InsufficientFunds as u32,
             MarketplaceError::EscrowFailed as u32,
+            MarketplaceError::CreditNotFound as u32,
+            MarketplaceError::InvalidRegistry as u32,
+            MarketplaceError::InvalidToken as u32,
+            MarketplaceError::InvalidExpiry as u32,
+            MarketplaceError::InvalidFee as u32,
+            MarketplaceError::OfferLocked as u32,
+            MarketplaceError::BelowMinimumQuantity as u32,
+            MarketplaceError::InvalidOfferId as u32,
+            MarketplaceError::InvalidLockup as u32,
         ];
         for code in all_codes {
             assert!(

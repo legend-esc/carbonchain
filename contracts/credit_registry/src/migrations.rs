@@ -19,14 +19,14 @@ pub fn run_migrations(env: &Env, target_version: u32) -> Result<(), CarbonChainE
     let mut current = get_version(env);
 
     if target_version < current {
-        return Err(CarbonChainError::InvalidApprovalThreshold);
+        return Err(CarbonChainError::DowngradeNotAllowed);
     }
 
     while current < target_version {
         match current {
             0 => migrate_v0_to_v1(env),
             1 => migrate_v1_to_v2(env),
-            _ => break,
+            _ => return Err(CarbonChainError::UnknownMigrationVersion),
         }
         current += 1;
         set_version(env, current);
@@ -77,6 +77,34 @@ mod tests {
             run_migrations(&env, CURRENT_VERSION).unwrap();
 
             assert_eq!(get_version(&env), CURRENT_VERSION);
+        });
+    }
+
+    #[test]
+    fn downgrade_is_rejected_without_changing_version() {
+        let (env, contract_id) = setup();
+        env.as_contract(&contract_id, || {
+            set_version(&env, 1);
+
+            assert_eq!(
+                run_migrations(&env, 0),
+                Err(CarbonChainError::DowngradeNotAllowed)
+            );
+            assert_eq!(get_version(&env), 1);
+        });
+    }
+
+    #[test]
+    fn unknown_target_version_is_rejected_without_silent_success() {
+        let (env, contract_id) = setup();
+        env.as_contract(&contract_id, || {
+            set_version(&env, 2);
+
+            assert_eq!(
+                run_migrations(&env, 3),
+                Err(CarbonChainError::UnknownMigrationVersion)
+            );
+            assert_eq!(get_version(&env), 2);
         });
     }
 }

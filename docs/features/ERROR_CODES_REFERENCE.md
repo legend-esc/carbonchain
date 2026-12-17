@@ -2,7 +2,7 @@
 
 All CarbonChain smart contracts use stable numeric error codes. These codes are stable across contract upgrades and safe to use in API clients and monitoring rules.
 
-## Credit Registry (100–133)
+## Credit Registry (100–136)
 
 | Code | Name | Description | Triggering Functions |
 |------|------|-------------|---------------------|
@@ -30,7 +30,7 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 | 121 | `DuplicateCredit` | A credit with this ID already exists | `submit_credit` |
 | 122 | `ProjectAlreadyExists` | A project with this ID already exists | `register_project` |
 | 123 | `SessionNotFound` | Session ID does not exist | `submit_credit_with_session`, `get_session_operation_count`, `get_audit_log` |
-| 124 | `InvalidApprovalThreshold` | `required_approvals` is 0 or exceeds verifier count | `initialize`, `upgrade` |
+| 124 | `InvalidApprovalThreshold` | `required_approvals` is 0 or exceeds verifier count | `initialize` |
 | 125 | `AlreadyApproved` | Verifier has already approved this credit | `approve_and_mint` |
 | 126 | `NoRetirementContract` | No retirement contract has been registered | `mark_retired` |
 | 127 | `InsufficientStake` | Verifier's locked stake is below the required minimum | `register_verifier`, `slash_verifier` |
@@ -40,6 +40,9 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 | 131 | `InvalidStakeToken` | Supplied `token_id` does not match the approved/deposited token | `deposit_stake`, `withdraw_stake` |
 | 132 | `StakeTransferFailed` | Token transfer failed during `deposit_stake` or `withdraw_stake` | `deposit_stake`, `withdraw_stake` |
 | 133 | `InvalidInput` | Batch query contains more than 50 credit IDs | `get_credits_batch` |
+| 134 | `VintageExpired` | Credit vintage exceeds the configured maximum calendar-year age | `submit_credit`, `submit_credit_with_session`, `transfer_credit` |
+| 135 | `DowngradeNotAllowed` | An upgrade or migration would move storage to an older schema version | `run_migrations`, `upgrade` |
+| 136 | `UnknownMigrationVersion` | No migration step exists for the requested target version | `run_migrations` |
 
 ## Retirement (200–210)
 
@@ -57,7 +60,7 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 | 209 | `InvalidRegistry` | `registry_id` does not match the trusted credit registry | `retire`, `batch_retire` |
 | 210 | `RecordNotFound` | A retirement record with the given ID does not exist in storage | `set_certificate_hash` |
 
-## Marketplace (300–318)
+## Marketplace (300–322)
 
 | Code | Name | Description | Triggering Functions |
 |------|------|-------------|---------------------|
@@ -80,6 +83,10 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 | 316 | `InvalidToken` | The `token_id` does not match the allowed payment token | `create_offer_with_asset`, `buy_offer` |
 | 317 | `InvalidExpiry` | Offer expiry is not strictly in the future | `create_offer`, `create_offer_with_asset` |
 | 318 | `InvalidFee` | Fee exceeds 1000 basis points, or a positive fee has no recipient | `update_fee`, `buy_offer` |
+| 319 | `OfferLocked` | Offer is inside its cancellation lockup window | `cancel_offer` |
+| 320 | `BelowMinimumQuantity` | Purchase quantity is below the offer minimum or leaves an unfillable remainder | `buy_offer_quantity` |
+| 321 | `InvalidOfferId` | Offer ID does not identify a valid offer for the operation | `buy_auction` |
+| 322 | `InvalidLockup` | Requested cancellation lockup exceeds the maximum duration | `create_offer_with_lockup` |
 
 ## MRV Oracle (400–412)
 
@@ -104,5 +111,5 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 - Error codes are **stable** — they will not change across contract upgrades.
 - All `tonnes` values use scaled units: **1 tonne = 1,000,000 units**, minimum unit = 100,000 (0.1 tonne).
 - `InvalidInput` (retirement code 208) is also returned when a `batch_retire` call exceeds `MAX_BATCH_SIZE = 20`.
-- Code ranges are non-overlapping: credit_registry (100–133), retirement (200–210), marketplace (300–318), mrv_oracle (400–412). This prevents collisions when the NestJS API surfaces contract errors to clients.
+- Code ranges are non-overlapping: credit_registry (100–136), retirement (200–210), marketplace (300–322), mrv_oracle (400–412). This prevents collisions when the NestJS API surfaces contract errors to clients.
 - Each contract's error enum is the source of truth: `contracts/credit_registry/src/errors.rs`, `contracts/retirement/src/errors.rs`, `contracts/marketplace/src/lib.rs`, `contracts/mrv_oracle/src/lib.rs`.
