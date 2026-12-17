@@ -169,7 +169,7 @@ pub enum DataKey {
 
 /// Stable error codes for the CarbonChain marketplace contract.
 ///
-/// All codes are in the 300–323 range — reserved exclusively for the
+/// All codes are in the 300–324 range — reserved exclusively for the
 /// marketplace. Codes 100–130 belong to `credit_registry`; 200–209 to
 /// `retirement`; 400–409 to `mrv_oracle`.
 ///
@@ -223,10 +223,12 @@ pub enum MarketplaceError {
     BelowMinimumQuantity = 320,
     /// The offer ID does not correspond to any known offer.
     InvalidOfferId = 321,
+    /// Cancellation lockup exceeds the maximum permitted duration.
+    InvalidLockup = 322,
     /// No admin transfer has been proposed.
-    NoPendingAdmin = 322,
+    NoPendingAdmin = 323,
     /// The supplied upgrade WASM hash is all-zero bytes.
-    InvalidWasmHash = 323,
+    InvalidWasmHash = 324,
 }
 
 #[contractevent]
@@ -4346,6 +4348,7 @@ mod tests {
         (client, seller, mp_admin, registry, credit_id, token)
     }
 
+    #[allow(dead_code)]
     fn set_credit_royalty(
         env: &Env,
         registry: &RegistryHelper,

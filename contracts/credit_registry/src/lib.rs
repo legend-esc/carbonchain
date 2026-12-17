@@ -23,6 +23,8 @@ pub const MIN_CREDIT_UNIT: i128 = 100_000;
 pub const HIGH_VOLUME_THRESHOLD: i128 = 10_000 * UNITS_PER_TONNE;
 /// Maximum number of source credits accepted by a single merge operation.
 pub const MAX_MERGE_BATCH: u32 = 20;
+/// Maximum developer royalty in basis points (10%).
+pub const MAX_DEVELOPER_ROYALTY_BPS: u32 = 1_000;
 
 pub mod approvals_bitmap;
 pub mod errors;
@@ -86,6 +88,13 @@ fn calendar_year(timestamp: u64) -> u64 {
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month = (5 * day_of_year + 2) / 153;
     era * 400 + year_of_era + u64::from(month >= 10)
+}
+
+fn is_terminal_credit_status(status: CreditStatus) -> bool {
+    matches!(
+        status,
+        CreditStatus::Retired | CreditStatus::Disputed | CreditStatus::Expired
+    )
 }
 
 fn validate_vintage_age(env: &Env, vintage_year: u32) -> Result<(), CarbonChainError> {
@@ -2420,11 +2429,13 @@ mod tests {
         client.set_min_stake(admin, &0, &nonce);
     }
 
+    #[allow(dead_code)]
     fn bump_ledger_past_ttl_threshold(env: &Env) {
         env.ledger()
             .set_sequence_number(env.ledger().sequence() + crate::storage::TTL_THRESHOLD + 1);
     }
 
+    #[allow(dead_code)]
     fn assert_instance_ttl(env: &Env, contract_id: &Address, label: &str) {
         use soroban_sdk::testutils::storage::Instance as _;
         env.as_contract(contract_id, || {
