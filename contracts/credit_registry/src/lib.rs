@@ -2185,6 +2185,9 @@ impl CreditRegistry {
 // ── Test module ──────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+mod gas_benchmarks;
+
+#[cfg(test)]
 mod tests {
     extern crate alloc;
     use super::*;

@@ -143,7 +143,9 @@ All contracts use Soroban's two primary ledger storage tiers:
 | `Paused` | Instance | `bool` | Emergency pause flag. |
 | `Registry` | Instance | `Address` | Trusted `credit_registry` contract address. |
 | `Version` | Instance | `u32` | Contract schema version. |
-| `AllRetirements` | Instance | `Vec<BytesN<32>>` | Global index of all retirement IDs for admin auditing. |
+| `AllRetirements` | Instance (legacy) | `Vec<BytesN<32>>` | Pre-pagination global index, migrated to persistent pages on first write or read and then removed. |
+| `AllRetirementsPage(u32)` | Persistent | `Vec<BytesN<32>>` | Page of up to 50 global retirement IDs for admin auditing. |
+| `TotalRetirements` | Persistent | `u32` | Total number of entries in the paged global retirement index. |
 | `Retirement(BytesN<32>)` | Persistent | `RetirementRecord` | Immutable retirement receipt (`credit_id`, `buyer`, `tonnes_retired`, `reason`, `beneficiary`, `vintage_year`, `certificate_fingerprint`). |
 | `AccountRetirements(Address)` | Persistent | `Vec<BytesN<32>>` | Retirement IDs belonging to `buyer`. |
 | `CertificateHash(BytesN<32>)` | Persistent | `String` | Off-chain PDF IPFS CID set via `set_certificate_hash`. |
@@ -268,7 +270,7 @@ sequenceDiagram
     Note over Retire,Registry: Registry verifies caller == DataKey::RetirementContract<br/>and sets CreditMetadata.status = Retired
     Registry-->>Retire: Ok(())
     Retire->>Retire: Compute sha256 retirement_id & store RetirementRecord
-    Retire->>Retire: Append to AccountRetirements, AllRetirements, SBTBadges
+    Retire->>Retire: Append to AccountRetirements, paged AllRetirements, SBTBadges
     Retire-->>Buyer: retirement_id (BytesN<32>)
     deactivate Retire
 ```

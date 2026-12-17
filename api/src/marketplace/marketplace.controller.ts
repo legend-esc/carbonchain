@@ -17,7 +17,6 @@ import { CreateOfferDto } from './dto/create-offer.dto';
 import { QuoteOfferDto, QuoteResult } from './dto/quote-offer.dto';
 import { Offer } from '../../../shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { UseReplicaForRead } from '../common/use-replica-for-read.decorator';
 import {
   WashTradingDetectorService,
   CandleData,
@@ -58,7 +57,6 @@ export class MarketplaceController {
   @ApiQuery({ name: 'methodology', required: false, type: String })
   @ApiQuery({ name: 'minPrice', required: false, type: Number })
   @ApiQuery({ name: 'maxPrice', required: false, type: Number })
-  @UseReplicaForRead()
   @Get('listings')
   getListings(
     @Query('cursor') cursor?: string,
@@ -93,7 +91,6 @@ export class MarketplaceController {
   }
 
   @ApiOperation({ summary: 'Get offer by ID' })
-  @UseReplicaForRead()
   @Get('offer/:id')
   getOffer(@Param('id', ParseIntPipe) id: number): Promise<Offer> {
     return this.marketplaceService.getOffer(id);
@@ -187,7 +184,6 @@ export class MarketplaceController {
   @ApiQuery({ name: 'to', required: false, type: Number })
   @ApiResponse({ status: 200, description: 'OHLCV candle array' })
   @ApiResponse({ status: 400, description: 'Invalid timeframe or date range' })
-  @UseReplicaForRead()
   @Get('candles')
   async getCandles(
     @Query('creditId') creditId?: string,

@@ -160,14 +160,20 @@ describe('ETagCacheInterceptor', () => {
       tonnes: '1000000',
     };
 
-    const { responseHeaders: rh1 } = createMockContext(base);
-    const { context: ctx1, callHandler: ch1 } = createMockContext(base);
+    const {
+      responseHeaders: rh1,
+      context: ctx1,
+      callHandler: ch1,
+    } = createMockContext(base);
     interceptor.intercept(ctx1, ch1).subscribe(() => {
       const activeEtag = rh1['ETag'];
 
       const retired = { ...base, status: CreditStatus.Retired };
-      const { responseHeaders: rh2 } = createMockContext(retired);
-      const { context: ctx2, callHandler: ch2 } = createMockContext(retired);
+      const {
+        responseHeaders: rh2,
+        context: ctx2,
+        callHandler: ch2,
+      } = createMockContext(retired);
       interceptor.intercept(ctx2, ch2).subscribe(() => {
         const retiredEtag = rh2['ETag'];
         expect(activeEtag).not.toBe(retiredEtag);
