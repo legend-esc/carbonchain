@@ -83,8 +83,15 @@ export class AuthService {
       'STELLAR_NETWORK',
       'TESTNET',
     );
+    const normalizedNetwork = network.toUpperCase();
+    const networkPassphrases: Record<string, string> = {
+      PUBLIC: Networks.PUBLIC,
+      MAINNET: Networks.PUBLIC,
+      FUTURENET: Networks.FUTURENET,
+      TESTNET: Networks.TESTNET,
+    };
     this.networkPassphrase =
-      network === 'PUBLIC' ? Networks.PUBLIC : Networks.TESTNET;
+      networkPassphrases[normalizedNetwork] ?? Networks.TESTNET;
     this.serverHomeDomain = this.configService.get<string>(
       'HOME_DOMAIN',
       'localhost',

@@ -3,13 +3,15 @@ import {
   Post,
   Get,
   Param,
-  Body,
   Headers,
   UseGuards,
   UnauthorizedException,
   BadRequestException,
   NotFoundException,
+  ForbiddenException,
+  Req,
 } from '@nestjs/common';
+import { Request } from 'express';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { ComplianceService, KycStatus, KycRecord } from './compliance.service';
@@ -30,12 +32,7 @@ export class ComplianceController {
    * POST /compliance/kyc-webhook
    *
    * Receives a KYC status update from the upstream compliance provider.
-   * Validates the HMAC-SHA256 signature when present, then stores the record.
-   *
-   * Note: To receive the raw body for HMAC verification, configure a
-   * RawBodyMiddleware or use NestJS rawBody: true option in main.ts so that
-   * `rawBody` is populated on the request. The @Body() Buffer approach requires
-   * the NestJS app to be bootstrapped with `rawBody: true`.
+   * Validates the HMAC-SHA256 signature before storing the record.
    */
   @ApiOperation({
     summary: 'Receive KYC status webhook from compliance provider',
@@ -43,22 +40,25 @@ export class ComplianceController {
   @ApiResponse({ status: 201, description: 'KYC record updated' })
   @ApiResponse({ status: 400, description: 'Invalid payload' })
   @ApiResponse({ status: 401, description: 'Invalid webhook signature' })
-  @Post('kyc-webhook')
+  @Post(['kyc-webhook', 'kyc/webhook'])
   async receiveKycWebhook(
-    @Body() rawBody: Buffer,
+    @Req() req: Request & { rawBody?: Buffer },
     @Headers('x-signature-256') signature: string,
   ): Promise<{ success: true; record: KycRecord }> {
     const secret = this.configService.get<string>('KYC_WEBHOOK_SECRET', '');
-
-    if (signature) {
-      const valid = this.complianceService.verifyWebhookSignature(
-        rawBody,
-        signature,
-        secret,
+    const rawBody = req.rawBody;
+    if (!secret || !signature || !rawBody) {
+      throw new UnauthorizedException(
+        'Webhook signature verification required',
       );
-      if (!valid) {
-        throw new UnauthorizedException('Invalid webhook signature');
-      }
+    }
+    const valid = this.complianceService.verifyWebhookSignature(
+      rawBody,
+      signature,
+      secret,
+    );
+    if (!valid) {
+      throw new UnauthorizedException('Invalid webhook signature');
     }
 
     let parsed: { userId?: unknown; status?: unknown; tier?: unknown };
@@ -106,10 +106,17 @@ export class ComplianceController {
   @ApiOperation({ summary: 'Get KYC record for a user' })
   @ApiResponse({ status: 200, description: 'KYC record' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'KYC record not found' })
   @UseGuards(JwtAuthGuard)
   @Get('kyc/:userId')
-  async getKycRecord(@Param('userId') userId: string): Promise<KycRecord> {
+  async getKycRecord(
+    @Param('userId') userId: string,
+    @Req() req: Request & { user?: { account: string; role?: string } },
+  ): Promise<KycRecord> {
+    if (req.user?.account !== userId && req.user?.role !== 'admin') {
+      throw new ForbiddenException('You may only access your own KYC record');
+    }
     const record = await this.complianceService.getKycRecord(userId);
     if (!record) {
       throw new NotFoundException(`KYC record not found for user ${userId}`);
