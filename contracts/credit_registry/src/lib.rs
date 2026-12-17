@@ -1799,6 +1799,7 @@ impl CreditRegistry {
             let assigned_verifiers = get_credit_verifiers(&env, &credit_id);
             for v in assigned_verifiers.iter() {
                 decrement_verifier_pending(&env, &v);
+                remove_pending_credit_from_verifier(&env, &v, &credit_id);
             }
             remove_credit_verifiers(&env, &credit_id);
             remove_from_pending_credits(&env, &credit_id);
@@ -2015,6 +2016,7 @@ impl CreditRegistry {
     /// - [`CarbonChainError::Unauthorized`] — caller is not the admin.
     /// - [`CarbonChainError::InvalidNonce`] — `nonce` does not match the current admin nonce.
     /// - [`CarbonChainError::InvalidMetadata`] — `new_wasm_hash` is all-zero bytes.
+    /// - [`CarbonChainError::DowngradeNotAllowed`] — stored schema version is newer than this WASM.
     pub fn upgrade(
         env: Env,
         admin: Address,
@@ -2042,7 +2044,7 @@ impl CreditRegistry {
         // deploy an older WASM against newer storage — reject to protect data.
         let pre_upgrade_version = get_version(&env);
         if pre_upgrade_version > CURRENT_VERSION {
-            return Err(CarbonChainError::InvalidApprovalThreshold);
+            return Err(CarbonChainError::DowngradeNotAllowed);
         }
 
         // Run all pending schema migrations before switching the WASM so the new
@@ -3295,6 +3297,37 @@ mod tests {
         assert_eq!(rep.dispute_count, 1);
     }
 
+    #[test]
+    fn test_disputing_pending_credit_removes_it_from_verifier_pending_indexes() {
+        let (env, client, admin, verifier) = setup();
+        let second_verifier = Address::generate(&env);
+        let nonce = client.get_nonce(&admin);
+        client.register_verifier(&admin, &verifier, &nonce);
+        let nonce = client.get_nonce(&admin);
+        client.register_verifier(&admin, &second_verifier, &nonce);
+        let issuer = Address::generate(&env);
+        let credit_id = submit_test_credit(&env, &client, &admin, &issuer);
+
+        env.as_contract(&client.address, || {
+            assert!(get_pending_credits_by_verifier(&env, &verifier).contains(&credit_id));
+            assert!(get_pending_credits_by_verifier(&env, &second_verifier).contains(&credit_id));
+        });
+
+        client.dispute_credit(
+            &issuer,
+            &credit_id,
+            &String::from_str(&env, "invalid mrv evidence"),
+        );
+
+        assert_eq!(client.get_credit(&credit_id).status, CreditStatus::Disputed);
+        assert_eq!(client.get_verifier_pending_count(&verifier), 0);
+        assert_eq!(client.get_verifier_pending_count(&second_verifier), 0);
+        env.as_contract(&client.address, || {
+            assert!(get_pending_credits_by_verifier(&env, &verifier).is_empty());
+            assert!(get_pending_credits_by_verifier(&env, &second_verifier).is_empty());
+        });
+    }
+
     // ── Tests for Issue #85: Credit Transfer ─────────────────────────────────
 
     #[test]
@@ -4036,7 +4069,7 @@ mod tests {
     #[test]
     fn test_all_error_codes_within_documented_band() {
         const MIN: u32 = 100;
-        const MAX: u32 = 132;
+        const MAX: u32 = 136;
         let variants = [
             CarbonChainError::NotInitialized,
             CarbonChainError::AlreadyInitialized,
@@ -4071,6 +4104,8 @@ mod tests {
             CarbonChainError::UnbondingNotReady,
             CarbonChainError::InvalidStakeToken,
             CarbonChainError::StakeTransferFailed,
+            CarbonChainError::DowngradeNotAllowed,
+            CarbonChainError::UnknownMigrationVersion,
         ];
         for v in variants.iter() {
             let code = *v as u32;
@@ -5131,6 +5166,20 @@ mod tests {
         let nonce = client.get_nonce(&rando);
         let result = client.try_upgrade(&rando, &fake_hash, &nonce);
         assert!(result.is_err(), "non-admin upgrade must be rejected");
+    }
+
+    #[test]
+    fn test_upgrade_rejects_downgrade_when_storage_is_newer() {
+        let (env, client, admin, _verifier) = setup();
+        env.as_contract(&client.address, || {
+            crate::storage::set_version(&env, CURRENT_VERSION + 1);
+        });
+        let fake_hash: BytesN<32> = BytesN::from_array(&env, &[1u8; 32]);
+        let nonce = client.get_nonce(&admin);
+        assert_eq!(
+            client.try_upgrade(&admin, &fake_hash, &nonce),
+            Err(Ok(CarbonChainError::DowngradeNotAllowed))
+        );
     }
 
     // ── Issue #1062: merge_credits tests ──────────────────────────────────────
