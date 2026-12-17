@@ -1047,6 +1047,45 @@ impl Marketplace {
             .unwrap_or(0u64)
     }
 
+    /// Return aggregate marketplace statistics.
+    pub fn get_marketplace_stats(env: Env) -> MarketplaceStats {
+        let total_offers: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OfferCount)
+            .unwrap_or(0u64);
+        let active_ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ActiveOffers)
+            .unwrap_or_else(|| Vec::new(&env));
+        let now = env.ledger().timestamp();
+        let mut active_offers: u64 = 0;
+        for offer_id in active_ids.iter() {
+            if let Some(offer) = Self::load_offer(&env, offer_id) {
+                if offer.active && offer.expires_at.is_none_or(|expires_at| now <= expires_at) {
+                    active_offers = active_offers.saturating_add(1);
+                }
+            }
+        }
+        let total_volume_xlm: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalVolumeXLM)
+            .unwrap_or(0i128);
+        let total_volume_tokens: Map<Address, i128> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalVolumeTokens)
+            .unwrap_or_else(|| Map::new(&env));
+        MarketplaceStats {
+            total_offers,
+            active_offers,
+            total_volume_xlm,
+            total_volume_tokens,
+        }
+    }
+
     /// Sweep and cleanup inactive or expired offers from the seller index (`SellerOffers`),
     /// returning the number of pruned offer IDs. (#882)
     pub fn cleanup_seller_offers(env: Env, seller: Address) -> u32 {
@@ -1597,69 +1636,92 @@ impl Marketplace {
 
         let escrow_account: Address = env.current_contract_address();
 
-        // Split before the credit transfer; any transfer failure rolls back the purchase.
         let fee_bps = Self::get_fee_bps(env.clone());
         if fee_bps > MAX_FEE_BPS {
             return Err(MarketplaceError::InvalidFee);
         }
         // floor(price * bps / 10000), without overflowing on large i128 prices.
-        let fee = (price / 10_000) * i128::from(fee_bps)
-            + (price % 10_000) * i128::from(fee_bps) / 10_000;
-        if fee > 0 {
-            let recipient =
-                Self::get_fee_recipient(env.clone()).ok_or(MarketplaceError::InvalidFee)?;
+        let fee = Self::bps_amount(price, fee_bps).ok_or(MarketplaceError::Overflow)?;
+        let fee_recipient = if fee > 0 {
+            Some(Self::get_fee_recipient(env.clone()).ok_or(MarketplaceError::InvalidFee)?)
+        } else {
+            None
+        };
+
+        let credit: CreditMetadata = env
+            .try_invoke_contract::<CreditMetadata, SorobanError>(
+                &registry_id,
+                &Symbol::new(&env, "get_credit"),
+                (offer.credit_id.clone(),).into_val(&env),
+            )
+            .map_err(|_| MarketplaceError::CreditNotFound)?
+            .map_err(|_| MarketplaceError::CreditNotFound)?;
+        if credit.owner != escrow_account {
+            return Err(MarketplaceError::Unauthorized);
+        }
+        if credit.status != CreditStatus::Active {
+            return Err(MarketplaceError::CreditNotActive);
+        }
+        if credit.tonnes < offer.tonnes {
+            return Err(MarketplaceError::InvalidTonnes);
+        }
+
+        let royalty = match (&credit.developer_address, credit.developer_royalty_bps) {
+            (Some(_), bps) if bps > 0 => {
+                Self::bps_amount(price, bps).ok_or(MarketplaceError::Overflow)?
+            }
+            _ => 0,
+        };
+        let total_deductions = fee.checked_add(royalty).ok_or(MarketplaceError::Overflow)?;
+        if total_deductions > price {
+            return Err(MarketplaceError::InvalidFee);
+        }
+        let seller_proceeds = price - total_deductions;
+
+        if let Some(recipient) = fee_recipient {
             let _: () = env.invoke_contract(
                 &payment_contract,
                 &Symbol::new(&env, "transfer"),
                 (buyer.clone(), recipient, fee).into_val(&env),
             );
         }
+        if royalty > 0 {
+            if let Some(developer) = credit.developer_address.clone() {
+                let _: () = env.invoke_contract(
+                    &payment_contract,
+                    &Symbol::new(&env, "transfer"),
+                    (buyer.clone(), developer, royalty).into_val(&env),
+                );
+            }
+        }
         let _: () = env.invoke_contract(
             &payment_contract,
             &Symbol::new(&env, "transfer"),
-            (buyer.clone(), offer.seller.clone(), price - fee).into_val(&env),
+            (buyer.clone(), offer.seller.clone(), seller_proceeds).into_val(&env),
         );
 
+        // Split before the credit transfer; any transfer failure rolls back the purchase.
         let mut purchased_credit = offer.credit_id.clone();
         let mut unsold_credit: Option<BytesN<32>> = None;
-        {
-            let credit: CreditMetadata = env
-                .try_invoke_contract::<CreditMetadata, SorobanError>(
-                    &registry_id,
-                    &Symbol::new(&env, "get_credit"),
-                    (offer.credit_id.clone(),).into_val(&env),
+        if quantity < credit.tonnes {
+            let split_nonce: u64 = env.invoke_contract(
+                &registry_id,
+                &Symbol::new(&env, "get_nonce"),
+                (escrow_account.clone(),).into_val(&env),
+            );
+            let (sold, unsold): (BytesN<32>, BytesN<32>) = env.invoke_contract(
+                &registry_id,
+                &Symbol::new(&env, "split_credit"),
+                (
+                    escrow_account.clone(),
+                    offer.credit_id.clone(),
+                    quantity,
+                    split_nonce,
                 )
-                .map_err(|_| MarketplaceError::CreditNotFound)?
-                .map_err(|_| MarketplaceError::CreditNotFound)?;
-            if credit.owner != escrow_account {
-                return Err(MarketplaceError::Unauthorized);
-            }
-            if credit.status != CreditStatus::Active {
-                return Err(MarketplaceError::CreditNotActive);
-            }
-            if credit.tonnes < offer.tonnes {
-                return Err(MarketplaceError::InvalidTonnes);
-            }
-            if quantity < credit.tonnes {
-                let split_nonce: u64 = env.invoke_contract(
-                    &registry_id,
-                    &Symbol::new(&env, "get_nonce"),
-                    (escrow_account.clone(),).into_val(&env),
-                );
-                let (sold, unsold): (BytesN<32>, BytesN<32>) = env.invoke_contract(
-                    &registry_id,
-                    &Symbol::new(&env, "split_credit"),
-                    (
-                        escrow_account.clone(),
-                        offer.credit_id.clone(),
-                        quantity,
-                        split_nonce,
-                    )
-                        .into_val(&env),
-                );
-                purchased_credit = sold;
-                unsold_credit = Some(unsold);
-            }
+                    .into_val(&env),
+            );
+            purchased_credit = sold;
+            unsold_credit = Some(unsold);
         }
 
         // ── Step 2 (credit transfer SECOND) ──────────────────────────────────────
@@ -1742,29 +1804,29 @@ impl Marketplace {
             .persistent()
             .extend_ttl(&DataKey::Offer(offer_id), TTL_THRESHOLD, MIN_TTL);
 
-        // All marketplace offers are priced in native XLM (price_xlm in stroops).
-        // Accumulate into TotalVolumeXLM; TotalVolumeTokens tracks SAC-token-based
-        // volume if token_id differs from the native XLM contract in future extensions.
-        let prev_xlm_vol: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::TotalVolumeXLM)
-            .unwrap_or(0i128);
-        let new_xlm_vol = prev_xlm_vol.saturating_add(price);
-        env.storage()
-            .persistent()
-            .set(&DataKey::TotalVolumeXLM, &new_xlm_vol);
-        env.storage()
-            .persistent()
-            .extend_ttl(&DataKey::TotalVolumeXLM, TTL_THRESHOLD, MIN_TTL);
-        // Also record per-token volume so callers can distinguish native XLM vs SAC tokens.
+        // Native offers contribute to XLM volume; SAC-token volumes are tracked
+        // separately under the validated payment contract address.
+        if offer.price_asset == AssetType::Native {
+            let prev_xlm_vol: i128 = env
+                .storage()
+                .persistent()
+                .get(&DataKey::TotalVolumeXLM)
+                .unwrap_or(0i128);
+            let new_xlm_vol = prev_xlm_vol.saturating_add(price);
+            env.storage()
+                .persistent()
+                .set(&DataKey::TotalVolumeXLM, &new_xlm_vol);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::TotalVolumeXLM, TTL_THRESHOLD, MIN_TTL);
+        }
         let mut token_vol: Map<Address, i128> = env
             .storage()
             .persistent()
             .get(&DataKey::TotalVolumeTokens)
             .unwrap_or_else(|| Map::new(&env));
-        let prev_tok_vol: i128 = token_vol.get(token_id.clone()).unwrap_or(0i128);
-        token_vol.set(token_id, prev_tok_vol.saturating_add(price));
+        let prev_tok_vol: i128 = token_vol.get(payment_contract.clone()).unwrap_or(0i128);
+        token_vol.set(payment_contract, prev_tok_vol.saturating_add(price));
         env.storage()
             .persistent()
             .set(&DataKey::TotalVolumeTokens, &token_vol);
@@ -1910,6 +1972,14 @@ impl Marketplace {
         }
         let val: Val = fields.into_val(env);
         Some(Offer::try_from_val(env, &val).unwrap())
+    }
+
+    /// Floor(amount * bps / 10_000) without overflowing on large i128 amounts.
+    fn bps_amount(amount: i128, bps: u32) -> Option<i128> {
+        let bps = i128::from(bps);
+        let whole = (amount / 10_000).checked_mul(bps)?;
+        let fraction = (amount % 10_000).checked_mul(bps)? / 10_000;
+        whole.checked_add(fraction)
     }
 
     /// Increment `ActiveOffersCount` by one. Called when a new active offer is created.
@@ -3650,6 +3720,22 @@ mod tests {
         (client, seller, mp_admin, registry, credit_id, token)
     }
 
+    fn set_credit_royalty(
+        env: &Env,
+        registry: &RegistryHelper,
+        credit_id: &BytesN<32>,
+        developer: Address,
+        bps: u32,
+    ) {
+        env.as_contract(&registry.id, || {
+            let mut credit =
+                carbonchain_credit_registry::storage::get_credit(env, credit_id).unwrap();
+            credit.developer_address = Some(developer);
+            credit.developer_royalty_bps = bps;
+            carbonchain_credit_registry::storage::set_credit(env, credit_id, &credit);
+        });
+    }
+
     #[test]
     fn test_buy_offer_insufficient_funds_returns_error() {
         let env = Env::default();
@@ -4865,5 +4951,211 @@ mod tests {
             assert_eq!(registry.get_credit(&credit_id).owner, buyer);
             assert!(!client.get_offer(&offer_id).active);
         }
+    }
+
+    #[test]
+    fn test_buy_offer_pays_developer_royalty_and_platform_fee() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let (client, seller, admin, registry, credit_id, token) = setup_with_token(&env);
+        let buyer = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let developer = Address::generate(&env);
+        set_credit_royalty(&env, &registry, &credit_id, developer.clone(), 500);
+
+        client.update_fee(&admin, &250, &treasury, &client.get_nonce(&admin));
+        let price = 10_001i128;
+        let offer_id = client.create_offer(
+            &seller,
+            &credit_id,
+            &price,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+        token.set_balance(&buyer, &price);
+        client.buy_offer(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &client.get_nonce(&buyer),
+        );
+
+        // fee = floor(10_001 * 250 / 10_000) = 250
+        // royalty = floor(10_001 * 500 / 10_000) = 500
+        // seller proceeds = 10_001 - 250 - 500 = 9_251
+        assert_eq!(token.balance(&buyer), 0);
+        assert_eq!(token.balance(&treasury), 250);
+        assert_eq!(token.balance(&developer), 500);
+        assert_eq!(token.balance(&seller), 9_251);
+        assert_eq!(token.transfers(), 3);
+        assert_eq!(registry.get_credit(&credit_id).owner, buyer);
+        assert!(!client.get_offer(&offer_id).active);
+    }
+
+    #[test]
+    fn test_buy_offer_rejects_fee_and_royalty_exceeding_price() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let (client, seller, admin, registry, credit_id, token) = setup_with_token(&env);
+        let buyer = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let developer = Address::generate(&env);
+        // 100% royalty plus a 10% platform fee exceeds the sale price.
+        set_credit_royalty(&env, &registry, &credit_id, developer.clone(), 10_000);
+        client.update_fee(&admin, &1_000, &treasury, &client.get_nonce(&admin));
+
+        let price = 1_000_000i128;
+        let offer_id = client.create_offer(
+            &seller,
+            &credit_id,
+            &price,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+        token.set_balance(&buyer, &price);
+        let result = client.try_buy_offer(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &client.get_nonce(&buyer),
+        );
+
+        assert_eq!(result, Err(Ok(MarketplaceError::InvalidFee)));
+        assert_eq!(token.balance(&buyer), price);
+        assert_eq!(token.balance(&seller), 0);
+        assert_eq!(token.balance(&treasury), 0);
+        assert_eq!(token.balance(&developer), 0);
+        assert!(client.get_offer(&offer_id).active);
+        assert_eq!(registry.get_credit(&credit_id).owner, client.address);
+    }
+
+    #[test]
+    fn test_marketplace_stats_tracks_xlm_and_sac_volume_separately() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let (client, seller, admin, registry, credit_id, token) = setup_with_token(&env);
+
+        let empty = client.get_marketplace_stats();
+        assert_eq!(empty.total_offers, 0);
+        assert_eq!(empty.active_offers, 0);
+        assert_eq!(empty.total_volume_xlm, 0);
+        assert!(empty.total_volume_tokens.is_empty());
+
+        let native_price = 2_000_000i128;
+        let native_offer = client.create_offer(
+            &seller,
+            &credit_id,
+            &native_price,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+        let buyer1 = Address::generate(&env);
+        token.set_balance(&buyer1, &native_price);
+        client.buy_offer(
+            &buyer1,
+            &native_offer,
+            &registry.id,
+            &token.address,
+            &client.get_nonce(&buyer1),
+        );
+
+        let after_native = client.get_marketplace_stats();
+        assert_eq!(after_native.total_offers, 1);
+        assert_eq!(after_native.active_offers, 0);
+        assert_eq!(after_native.total_volume_xlm, native_price);
+        assert_eq!(
+            after_native.total_volume_tokens.get(token.address.clone()),
+            Some(native_price)
+        );
+
+        client.add_allowed_token(&admin, &token.address, &client.get_nonce(&admin));
+        let sac_price = 5_000_000i128;
+        let sac_offer = client.create_offer_with_asset(
+            &buyer1,
+            &credit_id,
+            &sac_price,
+            &AssetType::Asset(token.address.clone()),
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&buyer1),
+        );
+        let buyer2 = Address::generate(&env);
+        let unrelated_token = env.register(MockToken, ());
+        token.set_balance(&buyer2, &sac_price);
+        client.buy_offer(
+            &buyer2,
+            &sac_offer,
+            &registry.id,
+            &unrelated_token,
+            &client.get_nonce(&buyer2),
+        );
+
+        let after_sac = client.get_marketplace_stats();
+        assert_eq!(after_sac.total_offers, 2);
+        assert_eq!(after_sac.active_offers, 0);
+        assert_eq!(after_sac.total_volume_xlm, native_price);
+        assert_eq!(
+            after_sac.total_volume_tokens.get(token.address.clone()),
+            Some(native_price + sac_price)
+        );
+        assert_eq!(after_sac.total_volume_tokens.get(unrelated_token), None);
+
+        let now = env.ledger().timestamp();
+        let active_offer = client.create_offer(
+            &buyer2,
+            &credit_id,
+            &1_000_000,
+            &1_000_000,
+            &registry.id,
+            &Some(now + 100),
+            &client.get_nonce(&buyer2),
+        );
+        let with_active = client.get_marketplace_stats();
+        assert_eq!(with_active.total_offers, 3);
+        assert_eq!(with_active.active_offers, 1);
+
+        client.cancel_offer(
+            &buyer2,
+            &active_offer,
+            &registry.id,
+            &client.get_nonce(&buyer2),
+        );
+        assert_eq!(client.get_marketplace_stats().active_offers, 0);
+
+        let expiring_offer = client.create_offer(
+            &buyer2,
+            &credit_id,
+            &1_000_000,
+            &1_000_000,
+            &registry.id,
+            &Some(now + 100),
+            &client.get_nonce(&buyer2),
+        );
+        assert_eq!(client.get_marketplace_stats().active_offers, 1);
+        env.ledger().set_timestamp(now + 101);
+        let after_expiry = client.get_marketplace_stats();
+        assert_eq!(after_expiry.total_offers, 4);
+        assert_eq!(after_expiry.active_offers, 0);
+        assert_eq!(after_expiry.total_volume_xlm, native_price);
+        assert_eq!(
+            after_expiry.total_volume_tokens.get(token.address),
+            Some(native_price + sac_price)
+        );
+        assert_eq!(
+            client.try_get_offer(&expiring_offer),
+            Err(Ok(MarketplaceError::OfferExpired))
+        );
     }
 }

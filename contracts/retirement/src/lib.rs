@@ -548,6 +548,71 @@ impl Retirement {
                 continue;
             }
 
+            // Reject attempts to retire more than the credit holds. Partial
+            // amounts are auto-split below, matching `retire`.
+            if tonne_amount > credit.tonnes {
+                failed.push_back(BatchRetireFailure {
+                    credit_id: credit_id.clone(),
+                    error_code: RetirementError::InvalidTonnes as u32,
+                });
+                continue;
+            }
+
+            let Some(next_total) = total_tonnes.checked_add(tonne_amount) else {
+                failed.push_back(BatchRetireFailure {
+                    credit_id: credit_id.clone(),
+                    error_code: RetirementError::InvalidTonnes as u32,
+                });
+                continue;
+            };
+
+            // Partial batch retirement splits the credit so only the requested
+            // portion is retired and the remainder stays with the buyer.
+            let mut split_performed = false;
+            let effective_credit_id = if tonne_amount < credit.tonnes {
+                let registry_nonce: u64 = match env.try_invoke_contract::<u64, RetirementError>(
+                    &registry_id,
+                    &Symbol::new(&env, "get_nonce"),
+                    (buyer.clone(),).into_val(&env),
+                ) {
+                    Ok(Ok(nonce)) => nonce,
+                    _ => {
+                        failed.push_back(BatchRetireFailure {
+                            credit_id: credit_id.clone(),
+                            error_code: RetirementError::CreditNotActive as u32,
+                        });
+                        continue;
+                    }
+                };
+                let split_result = env
+                    .try_invoke_contract::<(BytesN<32>, BytesN<32>), RetirementError>(
+                        &registry_id,
+                        &Symbol::new(&env, "split_credit"),
+                        (
+                            buyer.clone(),
+                            credit_id.clone(),
+                            tonne_amount,
+                            registry_nonce,
+                        )
+                            .into_val(&env),
+                    );
+                match split_result {
+                    Ok(Ok((child_to_retire, _remaining))) => {
+                        split_performed = true;
+                        child_to_retire
+                    }
+                    _ => {
+                        failed.push_back(BatchRetireFailure {
+                            credit_id: credit_id.clone(),
+                            error_code: RetirementError::CreditNotActive as u32,
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                credit_id.clone()
+            };
+
             // Derive a deterministic retirement ID — embed the buyer nonce and index `i` so that
             // two batches in the same ledger for the same credits+reason produce distinct IDs.
             let mut preimage = credit_id.clone().to_xdr(&env);
@@ -558,7 +623,7 @@ impl Retirement {
             let retirement_id: BytesN<32> = env.crypto().sha256(&preimage).into();
 
             let record = RetirementRecord {
-                credit_id: credit_id.clone(),
+                credit_id: effective_credit_id.clone(),
                 buyer: buyer.clone(),
                 tonnes_retired: tonne_amount,
                 reason: reason.clone(),
@@ -586,10 +651,15 @@ impl Retirement {
             match env.try_invoke_contract::<(), RetirementError>(
                 &registry_id,
                 &Symbol::new(&env, "mark_retired"),
-                (credit_id.clone(),).into_val(&env),
+                (effective_credit_id.clone(),).into_val(&env),
             ) {
                 Ok(Ok(_)) => {}
                 _ => {
+                    // A split cannot be unwound inside a partial-success batch,
+                    // so abort and let the host roll back the whole call.
+                    if split_performed {
+                        return Err(RetirementError::CreditNotActive);
+                    }
                     // Registry rejected the call — roll back the record we just wrote.
                     env.storage()
                         .persistent()
@@ -604,11 +674,11 @@ impl Retirement {
 
             list.push_back(retirement_id.clone());
             succeeded.push_back(retirement_id.clone());
-            total_tonnes += tonne_amount;
+            total_tonnes = next_total;
 
             RetirementCreated {
                 buyer: buyer.clone(),
-                credit_id: credit_id.clone(),
+                credit_id: effective_credit_id,
                 retirement_id: retirement_id.clone(),
                 beneficiary: beneficiary.clone(),
             }
@@ -618,9 +688,11 @@ impl Retirement {
             Retire {
                 buyer: buyer.clone(),
                 credit_id: credit_id.clone(),
-                retirement_id,
+                retirement_id: retirement_id.clone(),
             }
             .publish(&env);
+
+            Self::mint_sbt_badge(&env, &buyer, &retirement_id)?;
         }
 
         // Fail the entire call if nothing succeeded — prevents empty batch results
@@ -3165,5 +3237,141 @@ mod tests {
         let updated = client.get_retirement(&retirement).unwrap();
         assert_eq!(updated.beneficiary, None);
         assert_eq!(updated.certificate_ipfs_hash, hash);
+    }
+
+    #[test]
+    fn test_batch_retire_rejects_over_tonnage_without_inflating_totals() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (id, registry, credit, _, owner) = setup(&env);
+        let client = RetirementClient::new(&env, &id);
+
+        let over_credit = submit_credit_for_batch(&env, &registry, &owner, &owner, 2025, "over1");
+        let buyer = Address::generate(&env);
+        for credit_id in [credit.clone(), over_credit.clone()] {
+            let nonce = registry.get_nonce(&owner);
+            registry.transfer_credit(&owner, &buyer, &credit_id, nonce);
+        }
+
+        let mut credit_ids: Vec<BytesN<32>> = Vec::new(&env);
+        let mut tonnes: Vec<i128> = Vec::new(&env);
+        credit_ids.push_back(credit.clone());
+        tonnes.push_back(1_000_000);
+        credit_ids.push_back(over_credit.clone());
+        tonnes.push_back(1_000_000_000_000i128);
+
+        let nonce = client.get_nonce(&buyer);
+        let result = client.batch_retire(
+            &buyer,
+            &credit_ids,
+            &tonnes,
+            &String::from_str(&env, "batch offset"),
+            &None,
+            &registry.id,
+            &nonce,
+        );
+
+        assert_eq!(result.succeeded.len(), 1);
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed.get(0).unwrap().credit_id, over_credit);
+        assert_eq!(
+            result.failed.get(0).unwrap().error_code,
+            RetirementError::InvalidTonnes as u32
+        );
+        assert_batch_event(&env, &id, &buyer, 1_000_000, 1);
+        assert_eq!(client.get_total_retired_by_account(&buyer), 1_000_000);
+        assert_eq!(client.get_retirements_by_account(&buyer).len(), 1);
+        assert_eq!(
+            registry.get_credit(&over_credit).status,
+            carbonchain_credit_registry::types::CreditStatus::Active
+        );
+    }
+
+    #[test]
+    fn test_batch_retire_mints_sbt_badges_for_succeeded_retirements() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (id, registry, credit, _, owner) = setup(&env);
+        let client = RetirementClient::new(&env, &id);
+        let buyer = Address::generate(&env);
+
+        let second = submit_credit_for_batch(&env, &registry, &owner, &owner, 2025, "sbt1");
+        for credit_id in [credit.clone(), second.clone()] {
+            let nonce = registry.get_nonce(&owner);
+            registry.transfer_credit(&owner, &buyer, &credit_id, nonce);
+        }
+
+        let fake = BytesN::from_array(&env, &[0x5au8; 32]);
+        let result = client.batch_retire(
+            &buyer,
+            &soroban_sdk::vec![&env, credit, second, fake],
+            &soroban_sdk::vec![&env, 1_000_000i128, 1_000_000i128, 1_000_000i128],
+            &String::from_str(&env, "batch offset"),
+            &None,
+            &registry.id,
+            &0,
+        );
+        assert_eq!(result.succeeded.len(), 2);
+        assert_eq!(result.failed.len(), 1);
+
+        let badges: Vec<BytesN<32>> = env.as_contract(&id, || {
+            env.storage()
+                .persistent()
+                .get(&DataKey::SBTBadges(buyer.clone()))
+                .unwrap_or_else(|| Vec::new(&env))
+        });
+        assert_eq!(badges.len(), result.succeeded.len());
+        for retirement_id in result.succeeded.iter() {
+            assert!(badges.contains(&retirement_id));
+        }
+    }
+
+    #[test]
+    fn test_batch_retire_partial_amount_splits_and_retires_only_requested() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (id, registry, credit, _, owner) = setup(&env);
+        let client = RetirementClient::new(&env, &id);
+        let buyer = Address::generate(&env);
+        let nonce = registry.get_nonce(&owner);
+        registry.transfer_credit(&owner, &buyer, &credit, nonce);
+
+        let result = client.batch_retire(
+            &buyer,
+            &soroban_sdk::vec![&env, credit.clone()],
+            &soroban_sdk::vec![&env, 400_000i128],
+            &String::from_str(&env, "batch offset"),
+            &None,
+            &registry.id,
+            &0,
+        );
+        assert_eq!(result.succeeded.len(), 1);
+        assert!(result.failed.is_empty());
+        assert_batch_event(&env, &id, &buyer, 400_000, 1);
+
+        let retirement_id = result.succeeded.get(0).unwrap();
+        let record = client.get_retirement(&retirement_id).unwrap();
+        assert_eq!(record.tonnes_retired, 400_000);
+        assert_ne!(record.credit_id, credit);
+        assert_eq!(client.get_total_retired_by_account(&buyer), 400_000);
+        assert_eq!(
+            registry.get_credit(&record.credit_id).status,
+            carbonchain_credit_registry::types::CreditStatus::Retired
+        );
+
+        let owned = env.invoke_contract::<Vec<BytesN<32>>>(
+            &registry.id,
+            &Symbol::new(&env, "list_credits_by_owner"),
+            (buyer.clone(),).into_val(&env),
+        );
+        assert_eq!(owned.len(), 1);
+        let remainder = owned.get(0).unwrap();
+        assert_ne!(remainder, record.credit_id);
+        let remainder_credit = registry.get_credit(&remainder);
+        assert_eq!(remainder_credit.tonnes, 600_000);
+        assert_eq!(
+            remainder_credit.status,
+            carbonchain_credit_registry::types::CreditStatus::Active
+        );
     }
 }
