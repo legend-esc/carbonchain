@@ -116,6 +116,34 @@ describe('AuthService', () => {
     cache.clear();
   });
 
+  describe('SEP-10 network selection (#1520)', () => {
+    it.each([
+      ['mainnet', Networks.PUBLIC],
+      ['public', Networks.PUBLIC],
+      ['futurenet', Networks.FUTURENET],
+      ['testnet', Networks.TESTNET],
+      ['MAINNET', Networks.PUBLIC],
+      ['PUBLIC', Networks.PUBLIC],
+      ['FUTURENET', Networks.FUTURENET],
+      ['TESTNET', Networks.TESTNET],
+    ])('uses %s network passphrase', async (network, expected) => {
+      mockConfigService.get.mockImplementation((key: string, def?: string) => {
+        if (key === 'STELLAR_NETWORK') return network;
+        if (key === 'HOME_DOMAIN') return 'localhost';
+        return def;
+      });
+      const networkService = new AuthService(
+        mockJwtService as unknown as JwtService,
+        mockConfigService as unknown as ConfigService,
+        mockKeypairService as unknown as StellarKeypairService,
+        cacheService,
+      );
+      await expect(
+        networkService.generateChallenge(VALID_CLIENT.publicKey()),
+      ).resolves.toHaveProperty('network_passphrase', expected);
+    });
+  });
+
   // === generateChallenge — SEP-10 §3.1
 
   describe('generateChallenge', () => {

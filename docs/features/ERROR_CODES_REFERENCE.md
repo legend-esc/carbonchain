@@ -60,7 +60,7 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 | 209 | `InvalidRegistry` | `registry_id` does not match the trusted credit registry | `retire`, `batch_retire` |
 | 210 | `RecordNotFound` | A retirement record with the given ID does not exist in storage | `set_certificate_hash` |
 
-## Marketplace (300–322)
+## Marketplace (300–324)
 
 | Code | Name | Description | Triggering Functions |
 |------|------|-------------|---------------------|
@@ -87,6 +87,8 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 | 320 | `BelowMinimumQuantity` | Purchase quantity is below the offer minimum or leaves an unfillable remainder | `buy_offer_quantity` |
 | 321 | `InvalidOfferId` | Offer ID does not identify a valid offer for the operation | `buy_auction` |
 | 322 | `InvalidLockup` | Requested cancellation lockup exceeds the maximum duration | `create_offer_with_lockup` |
+| 323 | `NoPendingAdmin` | No admin transfer has been proposed | `accept_admin`, `cancel_admin_transfer` |
+| 324 | `InvalidWasmHash` | Upgrade WASM hash is all-zero bytes | `upgrade` |
 
 ## MRV Oracle (400–412)
 
@@ -111,5 +113,5 @@ All CarbonChain smart contracts use stable numeric error codes. These codes are 
 - Error codes are **stable** — they will not change across contract upgrades.
 - All `tonnes` values use scaled units: **1 tonne = 1,000,000 units**, minimum unit = 100,000 (0.1 tonne).
 - `InvalidInput` (retirement code 208) is also returned when a `batch_retire` call exceeds `MAX_BATCH_SIZE = 20`.
-- Code ranges are non-overlapping: credit_registry (100–136), retirement (200–210), marketplace (300–322), mrv_oracle (400–412). This prevents collisions when the NestJS API surfaces contract errors to clients.
+- Code ranges are non-overlapping: credit_registry (100–136), retirement (200–210), marketplace (300–324), mrv_oracle (400–412). This prevents collisions when the NestJS API surfaces contract errors to clients.
 - Each contract's error enum is the source of truth: `contracts/credit_registry/src/errors.rs`, `contracts/retirement/src/errors.rs`, `contracts/marketplace/src/lib.rs`, `contracts/mrv_oracle/src/lib.rs`.

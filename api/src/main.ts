@@ -12,6 +12,7 @@ import { PinoNestLogger } from './common/pino-nest-logger.service';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
+    rawBody: true,
     // Disable NestJS built-in logger so all output flows through PinoNestLogger
     logger: false,
   });

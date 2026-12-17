@@ -11,6 +11,7 @@ import {
   HttpCode,
   HttpStatus,
   HttpException,
+  BadRequestException,
 } from '@nestjs/common';
 import {
   ApiOperation,
@@ -24,6 +25,9 @@ import {
 import { AuthService } from './auth.service';
 import { AuthTokenDto } from './dto/auth-token.dto';
 import { IntrospectTokenDto } from './dto/introspect-token.dto';
+import { RefreshTokenDto } from './dto/refresh-token.dto';
+import { CheckRevocationsDto } from './dto/check-revocations.dto';
+import { UnlockAccountDto } from './dto/unlock-account.dto';
 import {
   Throttle,
   ThrottlerGuard,
@@ -400,13 +404,13 @@ export class AuthController {
   @Throttle({ limit: 30, ttl: 60_000 })
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
-  async refresh(@Body() body: { refresh_token: string }): Promise<{
+  async refresh(@Body() body: RefreshTokenDto): Promise<{
     access_token: string;
     refresh_token: string;
     expires_in: number;
   }> {
     if (!body.refresh_token) {
-      throw new Error('refresh_token is required');
+      throw new BadRequestException('refresh_token is required');
     }
     return this.authService.rotateRefreshToken(body.refresh_token);
   }
@@ -667,7 +671,7 @@ export class AuthController {
     token_type?: 'access' | 'refresh';
   }> {
     if (!body?.token) {
-      throw new Error('token is required');
+      throw new BadRequestException('token is required');
     }
     return this.authService.introspectToken(body.token);
   }
@@ -766,7 +770,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Post('revocation/check')
   async checkRevocations(
-    @Body() body: { jtis: string[] },
+    @Body() body: CheckRevocationsDto,
   ): Promise<{ results: Array<{ jti: string; revoked: boolean }> }> {
     const results = await this.authService.checkTokensRevoked(body.jtis ?? []);
     return { results };
@@ -794,9 +798,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Post('unlock')
   @HttpCode(HttpStatus.OK)
-  async unlock(
-    @Body() body: { account: string },
-  ): Promise<{ unlocked: boolean }> {
+  async unlock(@Body() body: UnlockAccountDto): Promise<{ unlocked: boolean }> {
     await this.authService.unlockAccount(body.account);
     return { unlocked: true };
   }

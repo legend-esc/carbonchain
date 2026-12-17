@@ -23,6 +23,8 @@ pub const MIN_CREDIT_UNIT: i128 = 100_000;
 pub const HIGH_VOLUME_THRESHOLD: i128 = 10_000 * UNITS_PER_TONNE;
 /// Maximum number of source credits accepted by a single merge operation.
 pub const MAX_MERGE_BATCH: u32 = 20;
+/// Maximum developer royalty in basis points (10%).
+pub const MAX_DEVELOPER_ROYALTY_BPS: u32 = 1_000;
 
 pub mod approvals_bitmap;
 pub mod errors;
@@ -86,6 +88,13 @@ fn calendar_year(timestamp: u64) -> u64 {
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month = (5 * day_of_year + 2) / 153;
     era * 400 + year_of_era + u64::from(month >= 10)
+}
+
+fn is_terminal_credit_status(status: CreditStatus) -> bool {
+    matches!(
+        status,
+        CreditStatus::Retired | CreditStatus::Disputed | CreditStatus::Expired
+    )
 }
 
 fn validate_vintage_age(env: &Env, vintage_year: u32) -> Result<(), CarbonChainError> {
@@ -436,23 +445,7 @@ impl CreditRegistry {
 
     // ── Issue #565: Verifier Staking ─────────────────────────────────────────
 
-    /// Deposit stake toward the minimum required to register as a verifier.
-    ///
-    /// `token_id` must match the admin-configured approved stake token (set via
-    /// [`set_stake_token`]). If no approved token is configured, deposits fail
-    /// closed with [`CarbonChainError::InvalidStakeToken`]. On the first deposit
-    /// for a verifier the token is persisted and subsequent deposits must use the
-    /// same token. The token contract is called with `try_invoke_contract` so a
-    /// transfer failure returns [`CarbonChainError::StakeTransferFailed`] instead
-    /// of aborting the whole transaction.
-    ///
-    /// # Errors
-    /// - [`CarbonChainError::ContractPaused`] — contract is paused.
-    /// - [`CarbonChainError::InvalidStakeAmount`] — `amount` is zero or negative.
-    /// - [`CarbonChainError::InvalidNonce`] — `nonce` does not match the current verifier nonce.
-    /// - [`CarbonChainError::InvalidStakeToken`] — `token_id` does not match the approved token
-    ///   or the token previously deposited by this verifier.
-    /// - [`CarbonChainError::StakeTransferFailed`] — the token transfer call reverted.
+    /// Deposit stake using the admin-configured approved stake token.
     pub fn deposit_stake(
         env: Env,
         verifier: Address,
@@ -510,17 +503,7 @@ impl CreditRegistry {
         Ok(())
     }
 
-    /// Withdraw stake once the 30-day unbonding period initiated by [`remove_verifier`]
-    /// has elapsed. The token used for withdrawal must match the token that was
-    /// originally deposited via [`deposit_stake`] — any other token_id is rejected,
-    /// preventing cross-token escrow drains.
-    ///
-    /// # Errors
-    /// - [`CarbonChainError::NoUnbondingRequest`] — no unbonding request exists for `verifier`.
-    /// - [`CarbonChainError::UnbondingNotReady`] — the unbonding period has not yet elapsed.
-    /// - [`CarbonChainError::InvalidNonce`] — `nonce` does not match the current verifier nonce.
-    /// - [`CarbonChainError::InvalidStakeToken`] — `token_id` does not match the deposited token.
-    /// - [`CarbonChainError::StakeTransferFailed`] — the token transfer call reverted.
+    /// Withdraw stake after the 30-day unbonding period using the deposited token.
     pub fn withdraw_stake(
         env: Env,
         verifier: Address,
@@ -571,19 +554,7 @@ impl CreditRegistry {
         Ok(())
     }
 
-    /// Slash 10% of a verifier's currently locked stake (active stake plus any
-    /// pending unbonding balance) as a penalty for approving a credit that was
-    /// later flagged or disputed. Manually triggered by the admin (MVP mechanism
-    /// per issue #565); slashed funds remain forfeited in the contract's escrow
-    /// balance rather than being transferred out.
-    ///
-    /// # Errors
-    /// - [`CarbonChainError::NotInitialized`] — contract has not been initialised.
-    /// - [`CarbonChainError::Unauthorized`] — caller is not the admin.
-    /// - [`CarbonChainError::CreditNotFound`] — `credit_id` does not exist.
-    /// - [`CarbonChainError::InvalidStatusTransition`] — credit is not Flagged or Disputed.
-    /// - [`CarbonChainError::InvalidNonce`] — `nonce` does not match the current admin nonce.
-    /// - [`CarbonChainError::InsufficientStake`] — verifier has no stake to slash.
+    /// Slash 10% of a verifier's locked stake; admin only.
     pub fn slash_verifier(
         env: Env,
         admin: Address,
@@ -804,22 +775,9 @@ impl CreditRegistry {
 
     // ── Credit lifecycle ─────────────────────────────────────────────────────
 
-    /// Submit a new carbon credit for verifier approval.
+    /// Submit a new carbon credit with [`CreditStatus::Pending`] status.
     ///
-    /// Stores the credit with [`CreditStatus::Pending`] and returns its deterministic ID
-    /// (SHA-256 of `project_id || internal_nonce`). The credit cannot be traded or retired
-    /// until a registered verifier calls [`approve_and_mint`].
-    /// Use [`submit_credit_with_royalty`] to configure a developer royalty on the credit.
-    ///
-    /// `tonnes` is expressed in kg units (1 tonne = 1 000 000). Valid range: `1..=1_000_000_000_000_000`.
-    ///
-    /// # Errors
-    /// - [`CarbonChainError::NotInitialized`] — contract has not been initialised.
-    /// - [`CarbonChainError::ContractPaused`] — contract is paused.
-    /// - [`CarbonChainError::InvalidNonce`] — `nonce` does not match the current issuer nonce.
-    /// - [`CarbonChainError::InvalidMetadata`] — `methodology` is not registered, `vintage_year` is outside valid range, or `geography` is not a valid ISO 3166-1 alpha-2 code.
-    /// - [`CarbonChainError::InvalidTonnes`] — `tonnes` is zero, negative, or exceeds the upper bound.
-    /// - [`CarbonChainError::VintageExpired`] — vintage exceeds the configured maximum calendar-year age.
+    /// `tonnes` uses 1 tonne = 1 000 000 units, range `1..=1_000_000_000_000_000`.
     pub fn submit_credit(
         env: Env,
         issuer: Address,
@@ -1158,25 +1116,7 @@ impl CreditRegistry {
 
     // ── Issue #550: Resolve a flagged credit ─────────────────────────────────
 
-    /// Resolve a flagged credit's dispute.
-    ///
-    /// Only the admin or a registered verifier may resolve a flag.  The
-    /// `resolution` parameter determines the outcome:
-    ///
-    /// - [`DisputeResolution::Rejected`] — the flag was a false positive.
-    ///   The credit is restored to [`CreditStatus::Active`] so it can be traded.
-    /// - [`DisputeResolution::Confirmed`] — the anomaly is validated.
-    ///   The credit remains in [`CreditStatus::Flagged`] (blocked from trading).
-    ///
-    /// Consumes **one caller nonce** to prevent replay attacks.
-    ///
-    /// # Errors
-    /// - [`CarbonChainError::NotInitialized`] — contract has not been initialised.
-    /// - [`CarbonChainError::ContractPaused`] — contract is paused.
-    /// - [`CarbonChainError::Unauthorized`] — caller is not the admin or a registered verifier.
-    /// - [`CarbonChainError::InvalidNonce`] — nonce mismatch.
-    /// - [`CarbonChainError::CreditNotFound`] — no credit exists for `credit_id`.
-    /// - [`CarbonChainError::InvalidDisputeStatus`] — credit is not in `Flagged` status.
+    /// Resolve a flagged credit; consumes one caller nonce.
     pub fn resolve_flag(
         env: Env,
         resolver: Address,
@@ -1694,30 +1634,7 @@ impl CreditRegistry {
 
     // ── Verifier Services ────────────────────────────────────────────────────
 
-    /// Set the service capabilities for the calling verifier.
-    ///
-    /// Only the verifier themselves can configure their own services — this is
-    /// intentionally NOT an admin operation so verifiers retain autonomy over
-    /// their declared capabilities.
-    ///
-    /// Passing an empty `services` list explicitly revokes all capabilities.
-    /// Verifiers that have never configured services retain the default
-    /// backward-compatible access.
-    ///
-    /// Consumes **one verifier nonce** to prevent replay attacks.
-    ///
-    /// # Errors
-    /// - [`CarbonChainError::ContractPaused`] — contract is paused.
-    /// - [`CarbonChainError::NotInitialized`] — contract has not been initialised.
-    /// - [`CarbonChainError::VerifierNotFound`] — caller is not a registered verifier.
-    /// - [`CarbonChainError::InvalidNonce`] — nonce mismatch.
-    ///
-    /// # Example
-    /// ```ignore
-    /// let n = contract.get_nonce(&verifier);
-    /// let services = vec![ServiceType::CreditApproval, ServiceType::MRVReview];
-    /// contract.configure_verifier_services(&verifier, &services, n);
-    /// ```
+    /// Set the calling verifier's service capabilities; consumes one verifier nonce.
     pub fn configure_verifier_services(
         env: Env,
         verifier: Address,
@@ -1939,13 +1856,17 @@ impl CreditRegistry {
             // Also clear any partial approvals that accumulated while Pending.
             remove_credit_approvals(&env, &credit_id);
         }
+        let dispute_key = DataKey::Dispute(credit_id.clone());
         env.storage().persistent().set(
-            &DataKey::Dispute(credit_id.clone()),
+            &dispute_key,
             &Dispute {
                 evidence_ipfs_hash: evidence_ipfs_hash.clone(),
                 previous_status,
             },
         );
+        env.storage()
+            .persistent()
+            .extend_ttl(&dispute_key, TTL_THRESHOLD, MIN_TTL);
         CreditDisputed {
             disputer,
             credit_id,
@@ -2179,23 +2100,7 @@ impl CreditRegistry {
 
     // ── Issue 3: Contract Upgrade Mechanism ──────────────────────────────────
 
-    /// Upgrade the contract WASM to a new hash. Only the admin may call this.
-    ///
-    /// After this call the contract executes the new WASM on the next invocation.
-    /// The admin must supply a valid nonce to prevent replay attacks.
-    ///
-    /// Guardrails (Issue #670):
-    /// 1. Rejects a zero WASM hash (all bytes zero) — indicates a missing/corrupt hash.
-    /// 2. Runs all pending schema migrations up to `CURRENT_VERSION` before
-    ///    swapping the WASM so that storage is always consistent with the new code.
-    /// 3. Emits a [`ContractUpgraded`] event so off-chain indexers can track upgrades.
-    ///
-    /// # Errors
-    /// - [`CarbonChainError::NotInitialized`] — contract has not been initialised.
-    /// - [`CarbonChainError::Unauthorized`] — caller is not the admin.
-    /// - [`CarbonChainError::InvalidNonce`] — `nonce` does not match the current admin nonce.
-    /// - [`CarbonChainError::InvalidMetadata`] — `new_wasm_hash` is all-zero bytes.
-    /// - [`CarbonChainError::DowngradeNotAllowed`] — stored schema version is newer than this WASM.
+    /// Upgrade the contract WASM. Admin only; runs pending migrations first.
     pub fn upgrade(
         env: Env,
         admin: Address,
@@ -2420,11 +2325,13 @@ mod tests {
         client.set_min_stake(admin, &0, &nonce);
     }
 
+    #[allow(dead_code)]
     fn bump_ledger_past_ttl_threshold(env: &Env) {
         env.ledger()
             .set_sequence_number(env.ledger().sequence() + crate::storage::TTL_THRESHOLD + 1);
     }
 
+    #[allow(dead_code)]
     fn assert_instance_ttl(env: &Env, contract_id: &Address, label: &str) {
         use soroban_sdk::testutils::storage::Instance as _;
         env.as_contract(contract_id, || {
@@ -5343,13 +5250,12 @@ mod tests {
         assert_eq!(client.get_project(&project_id).owner, admin);
         env.as_contract(&client.address, || {
             assert!(env.storage().persistent().get_ttl(&dispute_key) > 0);
-            assert_eq!(
-                env.storage()
-                    .persistent()
-                    .get::<_, String>(&dispute_key)
-                    .unwrap(),
-                evidence
-            );
+            let dispute = env
+                .storage()
+                .persistent()
+                .get::<_, Dispute>(&dispute_key)
+                .unwrap();
+            assert_eq!(dispute.evidence_ipfs_hash, evidence);
         });
     }
 
