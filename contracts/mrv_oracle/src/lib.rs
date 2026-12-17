@@ -188,6 +188,7 @@ impl MrvOracle {
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(OracleError::AlreadyInitialized);
         }
+        admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
         // Default anomaly threshold: 2000 basis points = 20%
         env.storage()
@@ -2441,5 +2442,23 @@ mod tests {
             &client.get_nonce(&oracle),
         );
         assert!(client.get_latest(&project).unwrap().anomaly);
+    }
+
+    #[test]
+    fn test_initialize_requires_admin_auth() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.ledger().set_timestamp(1735689600);
+        let id = env.register(MrvOracle, ());
+        let client = MrvOracleClient::new(&env, &id);
+        let admin = Address::generate(&env);
+
+        env.mock_auths(&[]);
+        assert!(client.try_initialize(&admin).is_err());
+        assert!(!env.as_contract(&id, || env.storage().instance().has(&DataKey::Admin)));
+
+        env.mock_all_auths();
+        client.initialize(&admin);
+        assert!(env.as_contract(&id, || env.storage().instance().has(&DataKey::Admin)));
     }
 }
