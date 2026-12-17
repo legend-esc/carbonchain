@@ -54,10 +54,9 @@ services:
 
   # ── PostgreSQL (streaming read replica) ────────────────────────────────────
   # #559 — read-scaling replica. Clones `postgres` via pg_basebackup on first
-  # start and follows it via streaming replication thereafter. The API routes
-  # reads from endpoints marked @UseReplicaForRead() here (see
-  # api/src/data-source.ts DATABASE_REPLICA_URLS); all writes and critical
-  # post-write reads go to the master.
+  # start and follows it via streaming replication thereafter. When
+  # DATABASE_REPLICA_URLS is configured, TypeORM load balances SELECT queries
+  # here; writes and transactions go to the master.
   postgres-replica:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -327,7 +326,7 @@ services:
       - ./api/.env
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/carbonchain
-      # #559 — route reads from @UseReplicaForRead() endpoints here.
+      # #559 — TypeORM load balances SELECT queries across configured replicas.
       DATABASE_REPLICA_URLS: postgresql://postgres:postgres@postgres-replica:5432/carbonchain
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       REDIS_SENTINEL_HOSTS: redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379

@@ -1,4 +1,4 @@
-import { ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import * as crypto from 'crypto';
@@ -6,6 +6,7 @@ import helmet from 'helmet';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import compression = require('compression');
 import { AppModule } from './app.module';
+import { buildCorsOptions } from './common/cors.config';
 import { PinoNestLogger } from './common/pino-nest-logger.service';
 
 async function bootstrap() {
@@ -31,33 +32,7 @@ async function bootstrap() {
   // Non-production environments always keep localhost:4200 whitelisted so
   // local dev works without extra config; production relies solely on
   // CORS_ORIGINS (the deployed frontend domain).
-  const configuredOrigins = (process.env.CORS_ORIGINS ?? '')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter((origin) => origin.length > 0);
-  const allowedOrigins =
-    process.env.NODE_ENV === 'production'
-      ? configuredOrigins
-      : Array.from(new Set([...configuredOrigins, 'http://localhost:4200']));
-
-  app.enableCors({
-    origin: (
-      origin: string | undefined,
-      callback: (err: Error | null, allow?: boolean) => void,
-    ) => {
-      // Requests without an Origin header (server-to-server, curl) are not
-      // subject to browser CORS enforcement — let them through.
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new ForbiddenException('Origin not allowed by CORS policy'));
-      }
-    },
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: true,
-    maxAge: 86400,
-  });
+  app.enableCors(buildCorsOptions());
 
   // #43 — global input validation
   app.useGlobalPipes(

@@ -15,7 +15,7 @@ CarbonChain separates read-heavy marketplace and registry queries from write-hea
 │  │ (TypeORM)  │                           │  (Master Write Node)     │  │
 │  └─────┬──────┘                           └────────────┬─────────────┘  │
 │        │                                               │ WAL streaming  │
-│        │  SELECT (@UseReplicaForRead / RR)             ▼                │
+│        │  SELECT (load balanced across replicas)       ▼                │
 │        │                                  ┌──────────────────────────┐  │
 │        └─────────────────────────────────►│  PostgreSQL Read Replica │  │
 │                                           │  (Secondary Read Node)   │  │
@@ -26,8 +26,14 @@ CarbonChain separates read-heavy marketplace and registry queries from write-hea
 ### Query Routing Behaviour
 
 - **Writes & Transactions (`INSERT`, `UPDATE`, `DELETE`, migrations):** Always routed to `master` (`DATABASE_URL`).
-- **Reads (`SELECT`):** When `DATABASE_REPLICA_URLS` (or `DATABASE_REPLICA_URL`) is configured, TypeORM routes read queries across `slaves` using round-robin (`selector: 'RR'`).
+- **Reads (`SELECT`):** When `DATABASE_REPLICA_URLS` (or `DATABASE_REPLICA_URL`) is configured, TypeORM routes read queries across `slaves` using its `defaultMode: 'slave'` replication routing.
 - **Fallback:** When no replica URL is set, all queries go directly to `master` without changing connection semantics.
+
+`AppModule` applies this configuration at startup. Because TypeORM chooses the
+connection per query rather than per route, callers should not assume immediate
+read-after-write consistency when replicas are enabled; reads that must observe
+a write from the same request flow should use a transaction or run against the
+primary.
 
 ---
 

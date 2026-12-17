@@ -6,6 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { envValidationSchema } from './env-validation';
+import { buildTypeOrmOptions } from './typeorm.config';
 import { CacheModule } from './common/cache.module';
 import { CacheWarmingService } from './common/cache-warming.service';
 import { RequestIdMiddleware } from './common/request-id.middleware';
@@ -46,24 +47,7 @@ import { GraphqlModule } from './graphql/graphql.module';
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        type: 'postgres' as const,
-        url: config.get<string>(
-          'DATABASE_URL',
-          'postgresql://postgres:postgres@localhost:5432/carbonchain',
-        ),
-        synchronize: false,
-        logging: config.get<string>('NODE_ENV') !== 'production',
-        entities: [__dirname + '/**/*.entity{.ts,.js}'],
-        migrations: [__dirname + '/migrations/*{.ts,.js}'],
-        migrationsTableName: 'typeorm_migrations',
-        poolSize: 20,
-        extra: {
-          max: 20,
-          idleTimeoutMillis: 30000,
-          connectionTimeoutMillis: 2000,
-        },
-      }),
+      useFactory: (config: ConfigService) => buildTypeOrmOptions(config),
     }),
     ScheduleModule.forRoot(),
     CacheModule,

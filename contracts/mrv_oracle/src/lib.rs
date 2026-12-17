@@ -1103,6 +1103,9 @@ impl MrvOracle {
 }
 
 #[cfg(test)]
+mod gas_benchmarks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use soroban_sdk::events::Event as _;

@@ -2680,6 +2680,9 @@ impl Marketplace {
 }
 
 #[cfg(test)]
+mod gas_benchmarks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use carbonchain_credit_registry::test_helpers::RegistryHelper;

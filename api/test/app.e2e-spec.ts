@@ -6,6 +6,19 @@ import { AppModule } from './../src/app.module';
 import { RetirementService } from './../src/retirement/retirement.service';
 import { JwtAuthGuard } from './../src/auth/jwt-auth.guard';
 import { ExecutionContext } from '@nestjs/common';
+import {
+  buildCorsOptions,
+  CORS_ALLOWED_HEADERS,
+  CORS_EXPOSED_HEADERS,
+} from './../src/common/cors.config';
+
+function headerList(value: string | string[] | undefined): string[] {
+  const raw = Array.isArray(value) ? value.join(',') : (value ?? '');
+  return raw
+    .split(',')
+    .map((header) => header.trim().toLowerCase())
+    .filter((header) => header.length > 0);
+}
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
@@ -97,5 +110,55 @@ describe('RetirementController batch_retire (e2e)', () => {
 
     expect(res.retirementIds).toHaveLength(3);
     expect(res.retirementIds).toEqual(creditIds.map((id) => `ret-${id}`));
+  });
+});
+
+describe('CORS configuration (e2e)', () => {
+  let app: INestApplication<App>;
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleFixture.createNestApplication();
+    app.enableCors(buildCorsOptions());
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('accepts OPTIONS preflight for API request headers', async () => {
+    const requestedHeaders = CORS_ALLOWED_HEADERS.map((header) =>
+      header.toLowerCase(),
+    );
+    const res = await request(app.getHttpServer())
+      .options('/')
+      .set('Origin', 'http://localhost:4200')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', CORS_ALLOWED_HEADERS.join(', '))
+      .expect(204);
+
+    expect(res.headers['access-control-allow-origin']).toBe(
+      'http://localhost:4200',
+    );
+    expect(headerList(res.headers['access-control-allow-headers'])).toEqual(
+      expect.arrayContaining(requestedHeaders),
+    );
+  });
+
+  it('exposes API response headers to browsers', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/')
+      .set('Origin', 'http://localhost:4200')
+      .expect(200);
+
+    expect(headerList(res.headers['access-control-expose-headers'])).toEqual(
+      expect.arrayContaining(
+        CORS_EXPOSED_HEADERS.map((header) => header.toLowerCase()),
+      ),
+    );
   });
 });
