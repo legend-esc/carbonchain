@@ -20,6 +20,7 @@ import { AdminGuard } from '../admin/admin.guard';
 
 const mockRetirementService = {
   retire: jest.fn(),
+  batchRetire: jest.fn(),
   getRetirement: jest.fn(),
   listRetirements: jest.fn(),
   getRetirementsByAccount: jest.fn(),

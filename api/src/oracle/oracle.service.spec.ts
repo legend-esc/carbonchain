@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'crypto';
+import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import {
   OracleService,
   MrvWebhookDto,
@@ -77,6 +78,43 @@ function makeDto(overrides: Partial<MrvWebhookDto> = {}): MrvWebhookDto {
 // Valid Stellar G-address (56 chars, base32)
 const VALID_ORACLE_KEY =
   'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
+
+function makeMrvScValVec(
+  items: Array<{
+    oracle: string;
+    project_id: string;
+    tonnes: bigint;
+    recorded_at: number;
+    anomaly: boolean;
+  }>,
+): xdr.ScVal {
+  return xdr.ScVal.scvVec(
+    items.map((item) =>
+      xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({
+          key: nativeToScVal('anomaly', { type: 'symbol' }),
+          val: nativeToScVal(item.anomaly, { type: 'bool' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('oracle', { type: 'symbol' }),
+          val: nativeToScVal(item.oracle, { type: 'address' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('project_id', { type: 'symbol' }),
+          val: nativeToScVal(item.project_id, { type: 'string' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('recorded_at', { type: 'symbol' }),
+          val: nativeToScVal(item.recorded_at, { type: 'u64' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('tonnes', { type: 'symbol' }),
+          val: nativeToScVal(item.tonnes, { type: 'i128' }),
+        }),
+      ]),
+    ),
+  );
+}
 
 /** Build a minimal MrvDataPoint with sensible defaults */
 function makePoint(overrides: Partial<MrvDataPoint> = {}): MrvDataPoint {
@@ -326,6 +364,42 @@ describe('OracleService', () => {
       // readContract should NOT have been called
       expect(mockStellarService.readContract).not.toHaveBeenCalled();
     });
+
+    it('decodes real xdr.ScVal contract responses via scValToNative', async () => {
+      const scVal = makeMrvScValVec([
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 2500000n,
+          recorded_at: 1735689600,
+          anomaly: false,
+        },
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 5000000n,
+          recorded_at: 1735776000,
+          anomaly: true,
+        },
+      ]);
+      expect(scVal).toBeInstanceOf(xdr.ScVal);
+      mockStellarService.readContract.mockResolvedValueOnce(scVal);
+
+      const result = await service.getHistory('PROJ-001', 1, 20);
+      expect(result.total).toBe(2);
+      expect(result.data).toHaveLength(2);
+      expect(result.data[0]).toMatchObject({
+        oracle: VALID_ORACLE_KEY,
+        project_id: 'PROJ-001',
+        tonnes_sequestered: '2500000',
+        measurement_date: 1735689600,
+        anomaly_flag: false,
+      });
+      expect(result.data[1]).toMatchObject({
+        tonnes_sequestered: '5000000',
+        anomaly_flag: true,
+      });
+    });
   });
 
   // ── #476: getAggregate ────────────────────────────────────────────────────
@@ -461,6 +535,33 @@ describe('OracleService', () => {
       const result = await service.getAggregate('PROJ-001');
       expect(result.totalTonnes).toBe('9999');
       expect(mockStellarService.readContract).not.toHaveBeenCalled();
+    });
+
+    it('decodes real xdr.ScVal contract responses for aggregate computation', async () => {
+      const scVal = makeMrvScValVec([
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 1000000n,
+          recorded_at: 1735689600,
+          anomaly: false,
+        },
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 4000000n,
+          recorded_at: 1735776000,
+          anomaly: true,
+        },
+      ]);
+      mockCacheService.get.mockResolvedValue(null);
+      mockStellarService.readContract.mockResolvedValueOnce(scVal);
+
+      const result = await service.getAggregate('PROJ-001');
+      expect(result.totalTonnes).toBe('5000000');
+      expect(result.readingCount).toBe(2);
+      expect(result.anomalyCount).toBe(1);
+      expect(result.latestReading?.measurement_date).toBe(1735776000);
     });
   });
 });
