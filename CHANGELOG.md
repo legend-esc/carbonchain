@@ -16,10 +16,7 @@ Releases and changelog entries are automated from [Conventional Commits](https:/
 - Marketplace offers support optional minimum quantities and proportional partial purchases; whole purchases deliver the listed volume and return excess escrow to the seller (#1272).
 
 ### Open for contributors
-- Retirement certificate viewer (`/certificates/:id`)
-- `docker-compose.yml` for local PostgreSQL
-- `deploy-testnet.sh` implementation
-- Mobile-responsive layout
+- See the [open issues](https://github.com/legend-esc/carbonchain/issues) for work available to contributors.
 
 ---
 

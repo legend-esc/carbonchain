@@ -6,7 +6,9 @@ Welcome to **CarbonChain**! This guide walks you through setting up a complete l
 
 ## Option A: One-Click Dev Container (Recommended)
 
-The repository includes a pre-configured [`.devcontainer/devcontainer.json`](../../.devcontainer/devcontainer.json) with **Rust**, **`wasm32-unknown-unknown`**, **Stellar/Soroban CLI (`stellar-cli@26.1.0`)**, **Node.js 22**, **Docker-in-Docker**, and recommended VS Code extensions.
+The repository includes a pre-configured [`.devcontainer/devcontainer.json`](../../.devcontainer/devcontainer.json) with **Rust**, the **`wasm32v1-none`** target, **Stellar CLI (`stellar-cli@26.1.0`)**, **Node.js**, **Docker-in-Docker**, and recommended VS Code extensions.
+
+The toolchain expected by these guides and by CI is **Node.js 20**, **Rust 1.91.0**, the **`wasm32v1-none`** target, and **`stellar-cli@26.1.0`**. Install workspace dependencies with `npm ci --legacy-peer-deps`.
 
 ### Using GitHub Codespaces
 1. Open the repository on GitHub and click **Code → Codespaces → Create codespace on main**.
@@ -31,11 +33,13 @@ Once inside the container, skip straight to [Step 3: Configure Environment & Sta
 If you prefer installing tools directly on your host machine:
 
 ### 1. Install Prerequisites
-- **Node.js 20+** (Node 22 recommended) and **npm 9+**
-- **Rust (stable)** via [rustup.rs](https://rustup.rs):
+- **Node.js 20** (the version pinned in CI) and **npm 9+**
+- **Rust 1.91.0** (the version pinned in CI) via [rustup.rs](https://rustup.rs):
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-  rustup target add wasm32-unknown-unknown
+  rustup toolchain install 1.91.0
+  rustup default 1.91.0
+  rustup target add wasm32v1-none
   ```
 - **Stellar / Soroban CLI**:
   ```bash
@@ -46,8 +50,8 @@ If you prefer installing tools directly on your host machine:
 ### 2. Install Workspace Dependencies
 ```bash
 npm ci
-cd api && npm ci && cd ..
-cd frontend && npm ci && cd ..
+cd api && npm ci --legacy-peer-deps && cd ..
+cd frontend && npm ci --legacy-peer-deps && cd ..
 ```
 
 ---
@@ -102,6 +106,6 @@ cd frontend && npm run start
 
 ## 5. Next Steps & Troubleshooting
 
-- **Environment Diagnostics:** Run the CLI doctor check (see [DOCTOR_COMMAND.md](DOCTOR_COMMAND.md)).
+- **Environment Diagnostics:** Verify your toolchain with `rustc --version`, `stellar --version`, `node --version`, and `docker compose version`.
 - **Contract Architecture:** Read [docs/contracts/state-machine.md](../contracts/state-machine.md) to understand the carbon credit lifecycle and `DataKey` storage layout.
 - **Contributing Guidelines:** Review [CONTRIBUTING.md](../../CONTRIBUTING.md) and [.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md) before opening a pull request.
