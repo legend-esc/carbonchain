@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+dist
+**/dist
+.git
+.gitignore
+contracts/target
+coverage
+**/coverage
+.angular
+**/.angular
+*.log
+.env
+.env.*

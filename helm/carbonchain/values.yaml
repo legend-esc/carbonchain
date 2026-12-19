@@ -171,3 +171,22 @@ redisSentinel:
       limits:
         cpu: 200m
         memory: 128Mi
+
+# PodDisruptionBudgets (#1603)
+pdb:
+  api:
+    enabled: true
+    minAvailable: 1
+  redis:
+    enabled: true
+    minAvailable: 2
+  redisSentinel:
+    enabled: true
+    minAvailable: 2
+
+# NetworkPolicies (#1603)
+networkPolicy:
+  enabled: true
+  # Optional namespaceSelector for ingress controller / Prometheus scraper pods
+  ingressControllerNamespaceSelector: {}
+  prometheusNamespaceSelector: {}
