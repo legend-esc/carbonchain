@@ -1,6 +1,10 @@
-import { Component, effect, inject, OnInit } from '@angular/core';
-import { RouterOutlet, RouterLink } from '@angular/router';
-import { SwUpdate } from '@angular/service-worker';
+import { Component, DestroyRef, effect, inject, OnInit } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterOutlet, RouterLink, RouterLinkActive } from '@angular/router';
+import { SwUpdate, type VersionReadyEvent } from '@angular/service-worker';
+import { filter } from 'rxjs';
+import { AuthService } from './core/services/auth.service';
+import { ToastService } from './core/services/toast.service';
 import { ConnectWalletComponent } from './core/components/connect-wallet.component';
 import { NetworkIndicatorComponent } from './core/components/network-indicator.component';
 import { LocaleSwitcherComponent } from './core/components/locale-switcher.component';
@@ -32,6 +36,7 @@ import { CurrencyStateService } from './shared/services/currency-state.service';
   imports: [
     RouterOutlet,
     RouterLink,
+    RouterLinkActive,
     ConnectWalletComponent,
     NetworkIndicatorComponent,
     LocaleSwitcherComponent,
@@ -49,12 +54,17 @@ import { CurrencyStateService } from './shared/services/currency-state.service';
 export class App implements OnInit {
   readonly theme = inject(ThemeService);
   readonly onlineStatus = inject(OnlineStatusService);
+  readonly auth = inject(AuthService);
   private readonly swUpdate = inject(SwUpdate, { optional: true });
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly liveAnnouncer = inject(LiveAnnouncerService);
   private readonly wallet = inject(StellarWalletService, { optional: true });
   private readonly marketEvents = inject(MarketEventsStore, { optional: true });
   // Issue #1334 — load exchange rates once at startup
   private readonly currencyState = inject(CurrencyStateService);
+
+  private swUpdateSubscribed = false;
 
   private prevWalletState: WalletState | null = null;
   private prevTxStep: TxStatusStep = 'idle';
@@ -133,12 +143,8 @@ export class App implements OnInit {
   }
 
   /**
-   * Check for a new service-worker version on application startup.
-   *
-   * When the SW has an update available, the browser will activate the new
-   * worker on the next page load. This is a passive check — no forced reload —
-   * which is sufficient for invalidating the `credits-api` freshness cache
-   * configured in ngsw-config.json.
+   * Check for a new service-worker version on application startup and prompt
+   * the user to reload when a `VERSION_READY` event arrives.
    *
    * The manual "Refresh" button in the UI can call this method directly to
    * force an immediate update check.
@@ -146,6 +152,22 @@ export class App implements OnInit {
   checkForSwUpdate(): void {
     if (!this.swUpdate?.isEnabled) {
       return;
+    }
+    if (!this.swUpdateSubscribed && this.swUpdate.versionUpdates) {
+      this.swUpdateSubscribed = true;
+      this.swUpdate.versionUpdates
+        .pipe(
+          filter((event): event is VersionReadyEvent => event.type === 'VERSION_READY'),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe(() => {
+          this.toast.show('A new version of CarbonChain is available.', 'info', 15000, {
+            action: {
+              label: 'Reload',
+              onClick: () => document.location.reload(),
+            },
+          });
+        });
     }
     this.swUpdate.checkForUpdate().catch(() => {
       // Non-fatal: SW update check failure should not block the app

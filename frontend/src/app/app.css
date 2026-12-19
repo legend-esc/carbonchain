@@ -1,4 +1,26 @@
 header { font-size: 0.9rem; }
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.skip-link:focus {
+  position: fixed;
+  left: 1rem;
+  top: 1rem;
+  width: auto;
+  height: auto;
+  padding: 0.5rem 1rem;
+  background: #1a1a2e;
+  color: #fff;
+  z-index: 1000;
+  border-radius: 4px;
+  outline: 2px solid #fff;
+  text-decoration: none;
+}
 .offline-banner {
   background: #fff3cd;
   color: #856404;
@@ -16,7 +38,9 @@ header { font-size: 0.9rem; }
 }
 .logo { font-size: 1.1rem; font-weight: 700; margin-right: auto; }
 nav a { color: #ccc; text-decoration: none; margin-right: 1rem; }
-nav a:hover { color: #fff; }
+nav a:hover,
+nav a.active { color: #fff; }
+nav a.active { font-weight: 600; text-decoration: underline; }
 .theme-toggle {
   background: none;
   border: none;

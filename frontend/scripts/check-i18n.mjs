@@ -28,7 +28,7 @@ function walk(dir, out = []) {
     const full = join(dir, entry);
     if (statSync(full).isDirectory()) {
       walk(full, out);
-    } else if (full.endsWith('.ts') && !full.endsWith('.spec.ts')) {
+    } else if ((full.endsWith('.ts') && !full.endsWith('.spec.ts')) || full.endsWith('.html')) {
       out.push(full);
     }
   }
@@ -78,7 +78,9 @@ for (const locale of LOCALES) {
     errors.push(`missing locale file: ${relative(ROOT, file)}`);
     continue;
   }
-  findDuplicateKeys(raw, file).forEach(() => {});
+  for (const key of findDuplicateKeys(raw, file)) {
+    errors.push(`duplicate key "${key}" in ${locale}.json`);
+  }
   try {
     const parsed = JSON.parse(raw);
     catalogues.set(locale, parsed);
