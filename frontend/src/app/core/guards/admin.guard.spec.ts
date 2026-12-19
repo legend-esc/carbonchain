@@ -40,4 +40,27 @@ describe('adminGuard', () => {
     expect(result instanceof UrlTree).toBe(true);
     expect(router.serializeUrl(result as UrlTree)).toBe('/dashboard');
   });
+
+  it('decodes base64url JWT payloads containing -, _, and omitted padding', () => {
+    const rawJson = JSON.stringify({ sub: 'user?>?', role: 'admin' });
+    const base64url = btoa(rawJson).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(base64url).toMatch(/[-_]/);
+
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: AuthService,
+          useValue: {
+            isAdmin: signal(true),
+            isAuthenticated: signal(true),
+            token: signal<string | null>(`hdr.${base64url}.sig`),
+          },
+        },
+        provideRouter([]),
+      ],
+    });
+    router = TestBed.inject(Router);
+
+    expect(runGuard()).toBe(true);
+  });
 });

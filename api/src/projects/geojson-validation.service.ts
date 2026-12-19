@@ -10,8 +10,9 @@ export class GeoJsonValidationService {
   /**
    * Validate GeoJSON polygon coordinates
    * - Must form closed ring (first and last coordinate equal)
-   * - No self-intersections
-   * - Surface area in hectares
+   * - Coordinates must be within valid WGS84 bounds (lon in [-180, 180], lat in [-90, 90])
+   * - No self-intersections (exterior and interior rings)
+   * - Surface area in hectares using Chamberlain-Duquette spherical formula
    */
   validatePolygon(coordinates: number[][][]): {
     valid: boolean;
@@ -22,39 +23,17 @@ export class GeoJsonValidationService {
       throw new BadRequestException('Polygon coordinates required');
     }
 
-    const ring = coordinates[0]; // exterior ring
-
-    // Validate closed ring
-    if (ring.length < 4) {
-      throw new BadRequestException(
-        'Polygon ring must have at least 4 coordinates',
-      );
+    // Validate exterior ring and any interior hole rings
+    for (let r = 0; r < coordinates.length; r++) {
+      this.validateRing(coordinates[r], r === 0);
     }
 
-    const first = ring[0];
-    const last = ring[ring.length - 1];
-    if (first[0] !== last[0] || first[1] !== last[1]) {
-      throw new BadRequestException(
-        'Polygon ring must be closed (first and last coordinates must match)',
-      );
+    // Calculate net area: exterior ring minus any interior holes
+    let area = this.calculatePolygonArea(coordinates[0]);
+    for (let r = 1; r < coordinates.length; r++) {
+      area -= this.calculatePolygonArea(coordinates[r]);
     }
-
-    // Check for self-intersections using line segment intersection
-    for (let i = 0; i < ring.length - 2; i++) {
-      for (let j = i + 2; j < ring.length - 1; j++) {
-        if (
-          this.segmentsIntersect(ring[i], ring[i + 1], ring[j], ring[j + 1])
-        ) {
-          throw new BadRequestException(
-            'Polygon has self-intersecting segments',
-          );
-        }
-      }
-    }
-
-    // Calculate area using Shoelace formula (approximation)
-    const area = this.calculatePolygonArea(ring);
-    const hectares = area / 10000; // 1 hectare = 10000 m² (approximate)
+    const hectares = area / 10000; // 1 hectare = 10000 m²
 
     if (hectares < 0.01) {
       throw new BadRequestException(
@@ -72,6 +51,64 @@ export class GeoJsonValidationService {
       valid: true,
       area_hectares: parseFloat(hectares.toFixed(4)),
     };
+  }
+
+  /**
+   * Validate a single GeoJSON linear ring (exterior or interior hole).
+   */
+  private validateRing(ring: number[][], isExterior: boolean): void {
+    const label = isExterior ? 'Polygon ring' : 'Polygon interior ring';
+
+    if (!Array.isArray(ring) || ring.length < 4) {
+      throw new BadRequestException(
+        `${label} must have at least 4 coordinates`,
+      );
+    }
+
+    for (const coord of ring) {
+      if (
+        !Array.isArray(coord) ||
+        coord.length < 2 ||
+        !Number.isFinite(coord[0]) ||
+        !Number.isFinite(coord[1])
+      ) {
+        throw new BadRequestException(
+          `${label} contains invalid coordinate pair`,
+        );
+      }
+      const [lon, lat] = coord;
+      if (lon < -180 || lon > 180) {
+        throw new BadRequestException(
+          `Longitude ${lon} out of bounds [-180, 180]`,
+        );
+      }
+      if (lat < -90 || lat > 90) {
+        throw new BadRequestException(
+          `Latitude ${lat} out of bounds [-90, 90]`,
+        );
+      }
+    }
+
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (first[0] !== last[0] || first[1] !== last[1]) {
+      throw new BadRequestException(
+        `${label} must be closed (first and last coordinates must match)`,
+      );
+    }
+
+    // Check for self-intersections using line segment intersection
+    for (let i = 0; i < ring.length - 2; i++) {
+      for (let j = i + 2; j < ring.length - 1; j++) {
+        if (
+          this.segmentsIntersect(ring[i], ring[i + 1], ring[j], ring[j + 1])
+        ) {
+          throw new BadRequestException(
+            `${label} has self-intersecting segments`,
+          );
+        }
+      }
+    }
   }
 
   /**
@@ -102,9 +139,8 @@ export class GeoJsonValidationService {
   }
 
   /**
-   * Calculate polygon area using Shoelace formula
-   * Assumes coordinates are in degrees (lat/lon)
-   * Returns approximate area in square meters
+   * Calculate spherical polygon area using the Chamberlain-Duquette formula.
+   * Coordinates are [lon, lat] in degrees; returns area in square meters.
    */
   private calculatePolygonArea(ring: number[][]): number {
     let area = 0;
@@ -114,16 +150,14 @@ export class GeoJsonValidationService {
       const [lon1, lat1] = ring[i];
       const [lon2, lat2] = ring[i + 1];
 
+      const dLon = this.toRad(lon2 - lon1);
       const lat1Rad = this.toRad(lat1);
       const lat2Rad = this.toRad(lat2);
-      const dLon = this.toRad(lon2 - lon1);
 
-      area += Math.sin(lat1Rad) * Math.cos(lat2Rad) * Math.sin(dLon);
-      area -= Math.sin(lat2Rad) * Math.cos(lat1Rad) * Math.sin(dLon);
+      area += dLon * (2 + Math.sin(lat1Rad) + Math.sin(lat2Rad));
     }
 
-    area = (Math.abs(area) * radius * radius) / 2;
-    return area;
+    return Math.abs((area * radius * radius) / 2);
   }
 
   private toRad(degrees: number): number {

@@ -28,6 +28,8 @@ import {
 import { CreditMetadata, VerifierReputation } from '../../../shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../admin/admin.guard';
+import { StellarAddressPipe } from '../common/pipes/stellar-address.pipe';
+import { DepositStakeDto, WithdrawStakeDto } from './dto/stake.dto';
 // #1305 — SLA / turnaround metrics.
 import {
   VerifierMetricsService,
@@ -66,9 +68,12 @@ export class VerifiersController {
 
   @ApiOperation({ summary: 'Get verifier by address' })
   @ApiResponse({ status: 200, description: 'Verifier info' })
+  @ApiResponse({ status: 400, description: 'Invalid Stellar address' })
   @ApiResponse({ status: 404, description: 'Verifier not found' })
   @Get(':address')
-  getVerifier(@Param('address') address: string): Promise<VerifierInfo> {
+  getVerifier(
+    @Param('address', StellarAddressPipe) address: string,
+  ): Promise<VerifierInfo> {
     return this.verifiersService.getVerifier(address);
   }
 
@@ -253,7 +258,7 @@ export class VerifiersController {
   @HttpCode(200)
   async depositStake(
     @Param('address') _address: string,
-    @Body() body: { tokenId: string; amount: string; nonce: string },
+    @Body() body: DepositStakeDto,
     @Request() req: any,
   ): Promise<{ address: string; stake: string }> {
     const account = req.user.account;
@@ -293,7 +298,7 @@ export class VerifiersController {
   @HttpCode(200)
   async withdrawStake(
     @Param('address') _address: string,
-    @Body() body: { tokenId: string; nonce: string },
+    @Body() body: WithdrawStakeDto,
     @Request() req: any,
   ): Promise<{ withdrawn: boolean; address: string }> {
     const account = req.user.account;

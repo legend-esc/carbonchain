@@ -140,6 +140,20 @@ export class ApiService {
     });
   }
 
+  /** POST /projects/:projectId/inspect */
+  inspectProject(
+    projectId: string,
+    decision: 'approved' | 'rejected',
+    token: string,
+    rejectReason?: string,
+  ): Observable<{ projectId: string; status: string }> {
+    return this.http.post<{ projectId: string; status: string }>(
+      `${this.baseUrl}/projects/${projectId}/inspect`,
+      { status: decision, ...(rejectReason ? { rejectReason } : {}) },
+      { headers: this.authHeaders(token) },
+    );
+  }
+
   // ── Credits ───────────────────────────────────────────────────────────────
 
   /** GET /credits/:id */
@@ -289,7 +303,13 @@ export class ApiService {
 
   /** POST /retirement */
   retireCredit(
-    body: { buyerPublicKey: string; creditId: string; tonnes: string; reason: string },
+    body: {
+      buyerPublicKey: string;
+      creditId: string;
+      tonnes: string;
+      reason: string;
+      beneficiary?: string;
+    },
     token: string,
   ): Observable<{ retirementId: string }> {
     return this.http.post<{ retirementId: string }>(`${this.baseUrl}/retirement`, body, {
@@ -299,7 +319,13 @@ export class ApiService {
 
   /** POST /retirement/batch */
   batchRetire(
-    body: { buyerPublicKey: string; creditIds: string[]; tonnes: string[]; reason: string },
+    body: {
+      buyerPublicKey: string;
+      creditIds: string[];
+      tonnes: string[];
+      reason: string;
+      beneficiary?: string;
+    },
     token: string,
   ): Observable<{ succeeded: string[]; failed: { id: string; reason: string }[] }> {
     return this.http.post<{ succeeded: string[]; failed: { id: string; reason: string }[] }>(

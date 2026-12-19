@@ -12,6 +12,7 @@ import {
   CanActivate,
   ExecutionContext,
   UnauthorizedException,
+  ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
 import request from 'supertest';
@@ -19,6 +20,7 @@ import { AppModule } from '../src/app.module';
 import { CreditsService } from '../src/credits/credits.service';
 import { CreditStatus } from '../../shared';
 import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
+import { AdminGuard } from '../src/admin/admin.guard';
 
 const CALLER_PUBLIC_KEY =
   'GADMINTESTACCOUNT000000000000000000000000000000000000000';
@@ -27,12 +29,25 @@ class TestJwtAuthGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<{
       headers: Record<string, string | undefined>;
-      user?: { account: string };
+      user?: { account: string; role?: string };
     }>();
     if (!req.headers.authorization) {
       throw new UnauthorizedException();
     }
-    req.user = { account: 'GTEST_E2E_ACCOUNT' };
+    const role = req.headers.authorization.includes('admin') ? 'admin' : 'user';
+    req.user = { account: 'GTEST_E2E_ACCOUNT', role };
+    return true;
+  }
+}
+
+class TestAdminGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    const req = context.switchToHttp().getRequest<{
+      user?: { role?: string };
+    }>();
+    if (req.user?.role !== 'admin') {
+      throw new ForbiddenException('Admin access required');
+    }
     return true;
   }
 }
@@ -75,6 +90,8 @@ describe('POST /credits/:id/expire (e2e)', () => {
       .useValue({ expireCredit: mockExpire })
       .overrideGuard(JwtAuthGuard)
       .useClass(TestJwtAuthGuard)
+      .overrideGuard(AdminGuard)
+      .useClass(TestAdminGuard)
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -93,6 +110,14 @@ describe('POST /credits/:id/expire (e2e)', () => {
       .post('/credits/credit-abc/expire')
       .send({ adminPublicKey: CALLER_PUBLIC_KEY, reason: 'vintage passed' })
       .expect(HttpStatus.UNAUTHORIZED);
+  });
+
+  it('403 — rejects authenticated non-admin callers', () => {
+    return request(app.getHttpServer())
+      .post('/credits/credit-abc/expire')
+      .set('Authorization', 'Bearer valid-user-token')
+      .send({ adminPublicKey: CALLER_PUBLIC_KEY, reason: 'vintage passed' })
+      .expect(HttpStatus.FORBIDDEN);
   });
 
   it('201 — admin expires an Active credit → status becomes Expired', async () => {
@@ -257,6 +282,8 @@ describe('POST /credits/:id/resolve-dispute (e2e)', () => {
       .useValue({ resolveDispute: mockResolve })
       .overrideGuard(JwtAuthGuard)
       .useClass(TestJwtAuthGuard)
+      .overrideGuard(AdminGuard)
+      .useClass(TestAdminGuard)
       .compile();
 
     app = moduleFixture.createNestApplication();
@@ -275,6 +302,14 @@ describe('POST /credits/:id/resolve-dispute (e2e)', () => {
       .post('/credits/credit-abc/resolve-dispute')
       .send({ adminPublicKey: CALLER_PUBLIC_KEY, outcome: 0 })
       .expect(HttpStatus.UNAUTHORIZED);
+  });
+
+  it('403 — rejects authenticated non-admin callers', () => {
+    return request(app.getHttpServer())
+      .post('/credits/credit-abc/resolve-dispute')
+      .set('Authorization', 'Bearer valid-user-token')
+      .send({ adminPublicKey: CALLER_PUBLIC_KEY, outcome: 0 })
+      .expect(HttpStatus.FORBIDDEN);
   });
 
   it('201 — admin resolves dispute with outcome=0 → status becomes Active', async () => {

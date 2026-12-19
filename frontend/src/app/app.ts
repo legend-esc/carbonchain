@@ -1,10 +1,6 @@
-import { Component, DestroyRef, effect, inject, OnInit } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RouterOutlet, RouterLink, RouterLinkActive } from '@angular/router';
-import { SwUpdate, type VersionReadyEvent } from '@angular/service-worker';
-import { filter } from 'rxjs';
-import { AuthService } from './core/services/auth.service';
-import { ToastService } from './core/services/toast.service';
+import { Component, effect, inject, OnDestroy, OnInit } from '@angular/core';
+import { RouterOutlet, RouterLink } from '@angular/router';
+import { SwUpdate } from '@angular/service-worker';
 import { ConnectWalletComponent } from './core/components/connect-wallet.component';
 import { NetworkIndicatorComponent } from './core/components/network-indicator.component';
 import { LocaleSwitcherComponent } from './core/components/locale-switcher.component';
@@ -51,7 +47,7 @@ import { CurrencyStateService } from './shared/services/currency-state.service';
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
-export class App implements OnInit {
+export class App implements OnInit, OnDestroy {
   readonly theme = inject(ThemeService);
   readonly onlineStatus = inject(OnlineStatusService);
   readonly auth = inject(AuthService);
@@ -78,6 +74,13 @@ export class App implements OnInit {
     this.checkForSwUpdate();
     // Issue #1334 — kick off exchange rate fetch; falls back silently on failure
     void this.currencyState.loadRates();
+    if (this.marketEvents) {
+      void this.marketEvents.load().then(() => this.marketEvents?.startPolling());
+    }
+  }
+
+  ngOnDestroy(): void {
+    this.marketEvents?.stopPolling();
   }
 
   private setupLiveAnnouncements(): void {

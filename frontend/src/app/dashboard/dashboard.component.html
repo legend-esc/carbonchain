@@ -60,10 +60,10 @@
       <div
         class="stat-card"
         tabindex="0"
-        [attr.aria-label]="'Total tonnes: ' + store.totalTonnes().toLocaleString()"
+        [attr.aria-label]="'Total tonnes: ' + formatTonnes(store.totalTonnes().toString())"
       >
         <span class="stat-card__label">{{ 'dashboard.totalTonnes' | translate }}</span>
-        <span class="stat-card__value">{{ store.totalTonnes().toLocaleString() }}</span>
+        <span class="stat-card__value">{{ formatTonnes(store.totalTonnes().toString()) }}</span>
       </div>
     </section>
 
@@ -94,7 +94,10 @@
               <tr
                 class="credits-table__row"
                 [class.credits-table__row--selected]="store.selectedId() === credit.id"
+                tabindex="0"
                 (click)="selectCredit(credit.id)"
+                (keydown.enter)="selectCredit(credit.id)"
+                (keydown.space)="$event.preventDefault(); selectCredit(credit.id)"
                 [attr.aria-selected]="store.selectedId() === credit.id"
               >
                 <td class="monospace">{{ credit.id | slice: 0 : 8 }}…</td>

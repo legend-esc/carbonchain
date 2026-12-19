@@ -2,18 +2,31 @@
  * Issue #1320 — GraphQL resolvers for credit metadata and ownership.
  *
  * Implements Query and field resolvers for Credit, Project, Retirement and
- * Verifier types defined in `schema.gql`.  DataLoader instances batch
- * per-request loads of Credits and Projects to avoid N+1 queries.
+ * Verifier types defined in `schema.gql`. Request-scoped DataLoader instances
+ * are injected via the GraphQL context to batch loads without leaking stale
+ * entities across requests.
  */
-import { Resolver, Query, ResolveField, Args, Parent } from '@nestjs/graphql';
+import { Resolver, Query, ResolveField, Args, Parent, Context } from '@nestjs/graphql';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere } from 'typeorm';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-import DataLoader = require('dataloader');
 import { CreditEntity } from '../credits/credit.entity';
 import { ProjectEntity } from '../projects/project.entity';
 import { RetirementEntity } from '../retirement/retirement.entity';
 import { VerifierEntity } from '../verifiers/verifier.entity';
+import { GraphqlContext } from './graphql-loaders';
+
+const DEFAULT_PAGE_LIMIT = 50;
+const MAX_PAGE_LIMIT = 100;
+
+function normalizePagination(
+  limit?: number,
+  offset?: number,
+): { take: number; skip: number } {
+  const rawLimit = limit ?? DEFAULT_PAGE_LIMIT;
+  const take = Math.min(Math.max(1, Math.floor(rawLimit)), MAX_PAGE_LIMIT);
+  const skip = Math.max(0, Math.floor(offset ?? 0));
+  return { take, skip };
+}
 
 /** Optional filter shape accepted by the `credits` / `projects` queries. */
 interface CreditFilter {
@@ -27,18 +40,6 @@ interface CreditFilter {
 
 @Resolver('Credit')
 export class CreditResolver {
-  /**
-   * Per-instance DataLoaders.
-   *
-   * In a production deployment these should be scoped to the GraphQL request
-   * context (e.g. via a NestJS REQUEST-scoped provider or a DataLoader factory
-   * injected through GqlExecutionContext) so each request gets a fresh loader.
-   * For simplicity the loaders are created per resolver instance here; they
-   * still batch concurrent loads within a single event-loop tick.
-   */
-  private readonly creditLoader: DataLoader<string, CreditEntity | null>;
-  private readonly projectLoader: DataLoader<string, ProjectEntity | null>;
-
   constructor(
     @InjectRepository(CreditEntity)
     private readonly creditRepository: Repository<CreditEntity>,
@@ -51,37 +52,30 @@ export class CreditResolver {
 
     @InjectRepository(VerifierEntity)
     private readonly verifierRepository: Repository<VerifierEntity>,
-  ) {
-    this.creditLoader = new DataLoader<string, CreditEntity | null>(
-      async (ids: readonly string[]) => {
-        const credits = await this.creditRepository.findByIds([...ids]);
-        const map = new Map(credits.map((c) => [c.id, c]));
-        return ids.map((id) => map.get(id) ?? null);
-      },
-    );
-
-    this.projectLoader = new DataLoader<string, ProjectEntity | null>(
-      async (ids: readonly string[]) => {
-        const projects = await this.projectRepository.findByIds([...ids]);
-        const map = new Map(projects.map((p) => [p.id, p]));
-        return ids.map((id) => map.get(id) ?? null);
-      },
-    );
-  }
+  ) {}
 
   // ── Query resolvers ─────────────────────────────────────────────────────────
 
   @Query('credit')
-  async getCredit(@Args('id') id: string): Promise<CreditEntity | null> {
-    return this.creditLoader.load(id);
+  async getCredit(
+    @Args('id') id: string,
+    @Context() ctx?: GraphqlContext,
+  ): Promise<CreditEntity | null> {
+    if (ctx?.loaders?.creditLoader) {
+      return ctx.loaders.creditLoader.load(id);
+    }
+    return (await this.creditRepository.findOneBy({ id })) ?? null;
   }
 
   @Query('credits')
   async getCredits(
     @Args('filter') filter?: CreditFilter,
+    @Args('limit') limit?: number,
+    @Args('offset') offset?: number,
   ): Promise<CreditEntity[]> {
+    const { take, skip } = normalizePagination(limit, offset);
     if (!filter) {
-      return this.creditRepository.find();
+      return this.creditRepository.find({ take, skip });
     }
 
     const where: FindOptionsWhere<CreditEntity> = {};
@@ -94,70 +88,91 @@ export class CreditResolver {
     if (filter.vintageYear !== undefined)
       where.vintageYear = filter.vintageYear;
 
-    return this.creditRepository.findBy(where);
+    return this.creditRepository.find({ where, take, skip });
   }
 
   @Query('project')
-  async getProject(@Args('id') id: string): Promise<ProjectEntity | null> {
-    return this.projectLoader.load(id);
+  async getProject(
+    @Args('id') id: string,
+    @Context() ctx?: GraphqlContext,
+  ): Promise<ProjectEntity | null> {
+    if (ctx?.loaders?.projectLoader) {
+      return ctx.loaders.projectLoader.load(id);
+    }
+    return (await this.projectRepository.findOneBy({ id })) ?? null;
   }
 
   @Query('projects')
   async getProjects(
     @Args('filter') filter?: CreditFilter,
+    @Args('limit') limit?: number,
+    @Args('offset') offset?: number,
   ): Promise<ProjectEntity[]> {
+    const { take, skip } = normalizePagination(limit, offset);
     if (!filter) {
-      return this.projectRepository.find();
+      return this.projectRepository.find({ take, skip });
     }
 
     const where: FindOptionsWhere<ProjectEntity> = {};
     if (filter.methodology !== undefined)
       where.methodology = filter.methodology;
 
-    return this.projectRepository.findBy(where);
+    return this.projectRepository.find({ where, take, skip });
   }
 
   @Query('verifier')
   async getVerifier(
     @Args('address') address: string,
   ): Promise<VerifierEntity | null> {
-    return this.verifierRepository.findOneBy({ address }) ?? null;
+    return (await this.verifierRepository.findOneBy({ address })) ?? null;
   }
 
   @Query('verifiers')
-  async getVerifiers(): Promise<VerifierEntity[]> {
-    return this.verifierRepository.find();
+  async getVerifiers(
+    @Args('limit') limit?: number,
+    @Args('offset') offset?: number,
+  ): Promise<VerifierEntity[]> {
+    const { take, skip } = normalizePagination(limit, offset);
+    return this.verifierRepository.find({ take, skip });
   }
 
   @Query('retirement')
   async getRetirement(
     @Args('id') id: string,
   ): Promise<RetirementEntity | null> {
-    return this.retirementRepository.findOneBy({ id }) ?? null;
+    return (await this.retirementRepository.findOneBy({ id })) ?? null;
   }
 
   // ── Field resolvers ─────────────────────────────────────────────────────────
 
   /**
-   * Resolve `Credit.project` via DataLoader to batch-load projects for a
-   * list of credits in a single DB round-trip.
+   * Resolve `Credit.project` via per-request DataLoader to batch-load projects
+   * for a list of credits in a single DB round-trip.
    */
   @ResolveField('project')
   async resolveProject(
     @Parent() credit: CreditEntity,
+    @Context() ctx?: GraphqlContext,
   ): Promise<ProjectEntity | null> {
     if (!credit.projectId) return null;
-    return this.projectLoader.load(credit.projectId);
+    if (ctx?.loaders?.projectLoader) {
+      return ctx.loaders.projectLoader.load(credit.projectId);
+    }
+    return (await this.projectRepository.findOneBy({ id: credit.projectId })) ?? null;
   }
 
   /**
-   * Resolve `Credit.retirements` by querying all retirement records for
-   * the given credit ID.
+   * Resolve `Credit.retirements` via per-request DataLoader to batch-load
+   * retirements across a list of credits without N+1 SQL queries.
    */
   @ResolveField('retirements')
   async resolveRetirements(
     @Parent() credit: CreditEntity,
+    @Context() ctx?: GraphqlContext,
   ): Promise<RetirementEntity[]> {
+    if (ctx?.loaders?.retirementsByCreditLoader) {
+      return ctx.loaders.retirementsByCreditLoader.load(credit.id);
+    }
     return this.retirementRepository.findBy({ creditId: credit.id });
   }
 }

@@ -1,4 +1,4 @@
-import { Injectable, inject, signal, computed } from '@angular/core';
+import { DestroyRef, Injectable, inject, signal, computed } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
 import { ApiService, type SorobanEvent } from '../services/api.service';
@@ -27,6 +27,9 @@ const PRICE_EVENT_TYPES = [
 /** How long a fetched history stays usable before it is refetched. */
 export const PRICE_HISTORY_TTL_MS = 60_000;
 
+/** Default interval for visibility-aware live event polling. */
+export const LIVE_POLL_INTERVAL_MS = 30_000;
+
 /** Page size requested from the event index (server max is 200). */
 const PAGE_SIZE = 200;
 
@@ -54,19 +57,24 @@ export class MarketEventsStore extends WalletScopedStore {
   /** Series keyed by project (or credit id when the event carries no project). */
   private readonly _history = signal<Record<string, PricePoint[]>>({});
   private fetchedAt = 0;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private visibilityHandler: (() => void) | null = null;
 
   constructor() {
     super();
     this.watchScope(() => this.reset());
+    inject(DestroyRef).onDestroy(() => this.stopPolling());
   }
 
   readonly events = this._events.asReadonly();
   readonly state = this._state.asReadonly();
   readonly error = this._error.asReadonly();
   readonly isLoading = computed(() => this._state() === 'loading');
-  readonly isStale = computed(
-    () => this._state() === 'loaded' && Date.now() - this.fetchedAt > PRICE_HISTORY_TTL_MS,
-  );
+
+  /** Evaluated imperatively so `Date.now()` is never stale-memoized by `computed()`. */
+  isStale(): boolean {
+    return this._state() === 'loaded' && Date.now() - this.fetchedAt > PRICE_HISTORY_TTL_MS;
+  }
 
   /**
    * Load the price-carrying events, skipping the request when the cached copy is
@@ -121,7 +129,80 @@ export class MarketEventsStore extends WalletScopedStore {
     return out;
   });
 
+  /** Append a single live event if not already present. */
+  appendEvent(event: SorobanEvent): void {
+    this.ingestEvents([event]);
+  }
+
+  /** Merge newly received events into `_events` and `_history`, deduplicated by `id`. */
+  ingestEvents(incoming: readonly SorobanEvent[]): void {
+    if (incoming.length === 0) return;
+    const existingIds = new Set(this._events().map((e) => e.id));
+    const fresh = incoming.filter((e) => !existingIds.has(e.id));
+    if (fresh.length === 0) return;
+
+    const merged = [...this._events(), ...fresh];
+    this._events.set(merged);
+    this._history.set(buildHistory(merged));
+    if (this._state() === 'idle') {
+      this._state.set('loaded');
+    }
+  }
+
+  /** Poll the latest events page and merge any unseen events without resetting loading state. */
+  async pollLatest(): Promise<void> {
+    const scope = this.beginWrite();
+    try {
+      const pages = await Promise.all(
+        PRICE_EVENT_TYPES.map((eventType) =>
+          firstValueFrom(this.api.getEvents({ eventType, limit: PAGE_SIZE })),
+        ),
+      );
+      const events = pages.flatMap((p) => p.events ?? []);
+      if (!this.commitWrite(`poll=${events.length}`, scope)) return;
+
+      this.ingestEvents(events);
+      this.fetchedAt = Date.now();
+    } catch {
+      this.discardWrite();
+    }
+  }
+
+  /** Start visibility-aware polling for live market events. */
+  startPolling(intervalMs = LIVE_POLL_INTERVAL_MS): void {
+    if (this.pollTimer !== null) return;
+
+    this.pollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      void this.pollLatest();
+    }, intervalMs);
+
+    if (typeof document !== 'undefined') {
+      this.visibilityHandler = () => {
+        if (document.visibilityState === 'visible') {
+          void this.pollLatest();
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityHandler);
+    }
+  }
+
+  /** Stop live event polling and detach visibility listeners. */
+  stopPolling(): void {
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+  }
+
   reset(): void {
+    this.stopPolling();
     this._events.set([]);
     this._state.set('idle');
     this._error.set(null);

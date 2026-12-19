@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
@@ -174,6 +174,8 @@ import { WatchlistStore, type WatchAlert } from '../core/store/watchlist.store';
     `,
   ],
 })
+export const STROOPS_PER_XLM = 10_000_000;
+
 export class WatchlistComponent {
   readonly watchlist = inject<WatchlistStore>(WatchlistStore);
 
@@ -183,10 +185,9 @@ export class WatchlistComponent {
   /** The currently loaded listings; re-evaluated on every change. */
   readonly offers = input<Offer[]>([]);
 
-  /** Re-run the alert comparison whenever the listings change. */
-  readonly matchedCount = computed(() => {
-    const alerts = this.watchlist.evaluate(this.offers());
-    return alerts.length;
+  /** Re-run the alert comparison whenever the listings or targets change. */
+  private readonly evaluateEffect = effect(() => {
+    this.watchlist.evaluate(this.offers());
   });
 
   /** Draft target price so a partially-typed number is not committed per keystroke. */
@@ -197,18 +198,18 @@ export class WatchlistComponent {
   }
 
   formatPrice(baseUnits: number): string {
-    return (baseUnits / 10_000_000).toLocaleString(undefined, { maximumFractionDigits: 4 });
+    return (baseUnits / STROOPS_PER_XLM).toLocaleString(undefined, { maximumFractionDigits: 4 });
   }
 
   /**
    * Displayed target: the in-progress draft if the user has typed one, otherwise
-   * the stored value. Drafts are only committed on `change`, so a partially
-   * typed number is never persisted mid-keystroke.
+   * the stored value (converted from stroops to XLM). Drafts are only committed
+   * on `change`, so a partially typed number is never persisted mid-keystroke.
    */
   targetDraft(key: string, stored: number | null): string {
     const drafts = this.targetDrafts();
     if (key in drafts) return drafts[key];
-    return stored === null ? '' : String(stored);
+    return stored === null ? '' : String(stored / STROOPS_PER_XLM);
   }
 
   onTargetChange(key: string, event: Event): void {
@@ -220,6 +221,9 @@ export class WatchlistComponent {
       return;
     }
     const parsed = Number(raw);
-    this.watchlist.setTargetPrice(key, Number.isFinite(parsed) && parsed > 0 ? parsed : null);
+    this.watchlist.setTargetPrice(
+      key,
+      Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * STROOPS_PER_XLM) : null,
+    );
   }
 }

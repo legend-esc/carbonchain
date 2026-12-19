@@ -1,10 +1,11 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, HostListener, inject, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { ApiService, VerifierInfo } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
 import { ToastService } from '../core/services/toast.service';
+import { StellarAddressValidatorDirective } from '../shared/validators/stellar-address.validator';
 
 const METHODOLOGY_OPTIONS = ['Verra VCS', 'Gold Standard', 'CAR', 'ACR', 'Plan Vivo'];
 const GEOGRAPHY_OPTIONS = ['Africa', 'Asia-Pacific', 'Europe', 'Latin America', 'North America'];
@@ -15,12 +16,12 @@ type SortDir = 'asc' | 'desc';
 @Component({
   selector: 'app-admin-verifiers',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, StellarAddressValidatorDirective],
   template: `
     <div class="admin-verifiers">
       <div class="toolbar">
         <div>
-          <h1 class="page-title">Verifier Leaderboard</h1>
+          <h2 class="page-title">Verifier Leaderboard</h2>
           @if (stats()) {
             <p class="stats-summary">
               Active verifiers: <strong>{{ stats()!.activeVerifiers }}</strong>
@@ -58,14 +59,20 @@ type SortDir = 'asc' | 'desc';
           <thead>
             <tr>
               <th scope="col">Rank</th>
-              <th scope="col" (click)="setSort('address')" class="sortable">
-                Address {{ sortIcon('address') }}
+              <th scope="col" [attr.aria-sort]="ariaSort('address')" class="sortable">
+                <button type="button" class="sort-btn" (click)="setSort('address')">
+                  Address {{ sortIcon('address') }}
+                </button>
               </th>
-              <th scope="col" (click)="setSort('stake')" class="sortable">
-                Stake (XLM) {{ sortIcon('stake') }}
+              <th scope="col" [attr.aria-sort]="ariaSort('stake')" class="sortable">
+                <button type="button" class="sort-btn" (click)="setSort('stake')">
+                  Stake (XLM) {{ sortIcon('stake') }}
+                </button>
               </th>
-              <th scope="col" (click)="setSort('reputation')" class="sortable">
-                Reputation {{ sortIcon('reputation') }}
+              <th scope="col" [attr.aria-sort]="ariaSort('reputation')" class="sortable">
+                <button type="button" class="sort-btn" (click)="setSort('reputation')">
+                  Reputation {{ sortIcon('reputation') }}
+                </button>
               </th>
               <th scope="col">Approvals</th>
               <th scope="col">Disputes</th>
@@ -76,7 +83,10 @@ type SortDir = 'asc' | 'desc';
             @for (v of sortedVerifiers(); track v.address; let i = $index) {
               <tr
                 class="verifier-row"
+                tabindex="0"
                 (click)="openDetail(v.address)"
+                (keydown.enter)="openDetail(v.address)"
+                (keydown.space)="$event.preventDefault(); openDetail(v.address)"
                 [class.verifier-row--selected]="selectedAddress() === v.address"
               >
                 <td>{{ i + 1 }}</td>
@@ -85,7 +95,12 @@ type SortDir = 'asc' | 'desc';
                 <td>{{ reputationScore(v) }}</td>
                 <td>{{ v.reputation?.approvalCount ?? '—' }}</td>
                 <td>{{ v.reputation?.disputeCount ?? '—' }}</td>
-                <td class="actions-cell" (click)="$event.stopPropagation()">
+                <td
+                  class="actions-cell"
+                  (click)="$event.stopPropagation()"
+                  (keydown.enter)="$event.stopPropagation()"
+                  (keydown.space)="$event.stopPropagation()"
+                >
                   <button class="btn btn-sm btn-secondary" (click)="openConfigure(v.address)">
                     Configure
                   </button>
@@ -166,7 +181,7 @@ type SortDir = 'asc' | 'desc';
                     @for (c of detailPending(); track c.id) {
                       <li>
                         <span class="mono">{{ c.id | slice: 0 : 12 }}…</span>
-                        <span>{{ c.tonnes | number: '1.2-2' }} t</span>
+                        <span>{{ formatTonnes(c.tonnes) }}</span>
                         <span>{{ c.status }}</span>
                       </li>
                     }
@@ -185,7 +200,7 @@ type SortDir = 'asc' | 'desc';
                     @for (c of detailHistory(); track c.id) {
                       <li>
                         <span class="mono">{{ c.id | slice: 0 : 12 }}…</span>
-                        <span>{{ c.tonnes | number: '1.2-2' }} t</span>
+                        <span>{{ formatTonnes(c.tonnes) }}</span>
                         <span>{{ c.status }}</span>
                       </li>
                     }
@@ -257,7 +272,15 @@ type SortDir = 'asc' | 'desc';
             type="text"
             placeholder="G…"
             [(ngModel)]="registerAddressValue"
+            stellarAddress
+            #registerAddressField="ngModel"
           />
+          @if (
+            registerAddressField.invalid &&
+            (registerAddressField.dirty || registerAddressField.touched)
+          ) {
+            <span class="field-error" role="alert">Enter a valid Stellar G… address.</span>
+          }
           <div class="modal-actions">
             <button class="btn btn-ghost" (click)="closeRegister()" [disabled]="isRegistering()">
               Cancel
@@ -265,7 +288,9 @@ type SortDir = 'asc' | 'desc';
             <button
               class="btn btn-primary"
               (click)="submitRegister()"
-              [disabled]="isRegistering() || !registerAddressValue.trim()"
+              [disabled]="
+                isRegistering() || !registerAddressValue.trim() || registerAddressField.invalid
+              "
             >
               {{ isRegistering() ? 'Registering…' : 'Register' }}
             </button>
@@ -397,6 +422,21 @@ type SortDir = 'asc' | 'desc';
       }
       .sortable:hover {
         background: #eaeaea;
+      }
+      .sort-btn {
+        background: none;
+        border: none;
+        padding: 0;
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        text-align: left;
+      }
+      .field-error {
+        display: block;
+        color: #c62828;
+        font-size: 0.8rem;
+        margin-top: 0.25rem;
       }
 
       .status {
@@ -684,6 +724,19 @@ export class AdminVerifiersComponent implements OnInit {
   readonly methodologyOptions = METHODOLOGY_OPTIONS;
   readonly geographyOptions = GEOGRAPHY_OPTIONS;
 
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.suspendingVerifier()) {
+      this.closeSuspend();
+    } else if (this.configuringVerifier()) {
+      this.closeConfigure();
+    } else if (this.showRegister()) {
+      this.closeRegister();
+    } else if (this.selectedAddress()) {
+      this.closeDetail();
+    }
+  }
+
   ngOnInit(): void {
     void this.load();
   }
@@ -775,6 +828,15 @@ export class AdminVerifiersComponent implements OnInit {
   sortIcon(key: SortKey): string {
     if (this.sortKey() !== key) return '';
     return this.sortDir() === 'asc' ? '↑' : '↓';
+  }
+
+  ariaSort(key: SortKey): 'ascending' | 'descending' | 'none' {
+    if (this.sortKey() !== key) return 'none';
+    return this.sortDir() === 'asc' ? 'ascending' : 'descending';
+  }
+
+  formatTonnes(raw: string): string {
+    return (Number(raw) / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 4 }) + ' t';
   }
 
   formatStake(address: string): string {

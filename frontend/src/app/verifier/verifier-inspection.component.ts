@@ -78,7 +78,7 @@ type RejectStep = 'idle' | 'open' | 'submitting';
         >
           <!-- Current (vintage) image — full width, behind -->
           <div class="imagery-layer imagery-current">
-            @if (imagery()!.currentUrl) {
+            @if (imagery()!.currentUrl && !currentImgError()) {
               <img
                 [src]="imagery()!.currentUrl"
                 alt="Current satellite imagery ({{ imagery()!.vintageYear }})"
@@ -92,7 +92,7 @@ type RejectStep = 'idle' | 'open' | 'submitting';
 
           <!-- Baseline image — clipped by slider -->
           <div class="imagery-layer imagery-baseline" [style.clip-path]="baselineClip()">
-            @if (imagery()!.baselineUrl) {
+            @if (imagery()!.baselineUrl && !baselineImgError()) {
               <img
                 [src]="imagery()!.baselineUrl"
                 alt="Baseline satellite imagery ({{ imagery()!.baselineYear }})"
@@ -187,11 +187,11 @@ type RejectStep = 'idle' | 'open' | 'submitting';
               placeholder="Describe the issue…"
               [(ngModel)]="rejectReason"
               [attr.aria-invalid]="
-                !rejectReason.trim() && rejectStep() === 'submitting' ? 'true' : null
+                !rejectReason.trim() && rejectAttempted() ? 'true' : null
               "
             ></textarea>
 
-            @if (!rejectReason.trim() && rejectStep() === 'submitting') {
+            @if (!rejectReason.trim() && rejectAttempted()) {
               <span class="field-error" role="alert">A reason is required.</span>
             }
 
@@ -588,8 +588,13 @@ export class VerifierInspectionComponent implements OnInit {
   readonly _sliderPct = signal(50);
   readonly sliderPct = this._sliderPct.asReadonly();
 
+  // Image error state
+  readonly baselineImgError = signal(false);
+  readonly currentImgError = signal(false);
+
   // Reject modal
   readonly rejectStep = signal<RejectStep>('idle');
+  readonly rejectAttempted = signal(false);
   rejectReason = '';
 
   readonly baselineClip = computed(() => `inset(0 ${100 - this._sliderPct()}% 0 0)`);
@@ -608,6 +613,8 @@ export class VerifierInspectionComponent implements OnInit {
   private async loadImagery(projectId: string): Promise<void> {
     this.loading.set(true);
     this.loadError.set(null);
+    this.baselineImgError.set(false);
+    this.currentImgError.set(false);
     try {
       // The API may not have a dedicated imagery endpoint yet; use project
       // profile data to derive placeholder Mapbox/Bing tile URLs from bounds.
@@ -718,7 +725,11 @@ export class VerifierInspectionComponent implements OnInit {
   }
 
   onImgError(which: 'baseline' | 'current'): void {
-    // Silently handled — the img-placeholder already shows via @else in template
+    if (which === 'baseline') {
+      this.baselineImgError.set(true);
+    } else {
+      this.currentImgError.set(true);
+    }
   }
 
   // ── Actions ──────────────────────────────────────────────────────────────
@@ -734,7 +745,7 @@ export class VerifierInspectionComponent implements OnInit {
     this.actionSuccess.set(null);
 
     try {
-      await firstValueFrom(this.api.reviewVerifierApplication(id, 'approved', token));
+      await firstValueFrom(this.api.inspectProject(id, 'approved', token));
       this.actionSuccess.set(`Project ${id} approved successfully.`);
       this.toast.showSuccess('Project approved.');
     } catch {
@@ -747,17 +758,20 @@ export class VerifierInspectionComponent implements OnInit {
 
   openRejectModal(): void {
     this.rejectReason = '';
+    this.rejectAttempted.set(false);
     this.rejectStep.set('open');
   }
 
   closeRejectModal(): void {
     if (this.rejectStep() === 'submitting') return;
+    this.rejectAttempted.set(false);
     this.rejectStep.set('idle');
   }
 
   async submitReject(): Promise<void> {
-    if (!this.rejectReason.trim()) {
-      this.rejectStep.set('submitting');
+    this.rejectAttempted.set(true);
+    const reason = this.rejectReason.trim();
+    if (!reason) {
       return;
     }
 
@@ -770,7 +784,8 @@ export class VerifierInspectionComponent implements OnInit {
     this.actionSuccess.set(null);
 
     try {
-      await firstValueFrom(this.api.reviewVerifierApplication(id, 'rejected', token));
+      await firstValueFrom(this.api.inspectProject(id, 'rejected', token, reason));
+      this.rejectAttempted.set(false);
       this.rejectStep.set('idle');
       this.actionSuccess.set(`Project ${id} rejected.`);
       this.toast.showSuccess('Project rejected.');

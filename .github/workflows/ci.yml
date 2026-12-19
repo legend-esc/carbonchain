@@ -7,6 +7,13 @@ on:
     branches: [main]
   workflow_dispatch: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
   # ── Change Detection ───────────────────────────────────────────────────────
   # Only trigger live Testnet deployment when smart contracts, deployment scripts,
@@ -85,6 +92,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-contracts]
     permissions:
+      contents: read
       issues: write
       pull-requests: write
     env:
@@ -195,20 +203,45 @@ jobs:
               rows += `| \`${crate}\` | ${total} | ${hit} | ${pct}% |\n`;
             }
 
+            const marker = '<!-- contracts-coverage-report -->';
             const threshold = process.env.COV_THRESHOLD;
-            const body = `## 📊 Contracts Coverage Report\n\n${rows}\n_Threshold: ${threshold}%. Ratchet upward in \`.github/workflows/ci.yml\` as coverage improves._`;
+            const body = `${marker}\n## 📊 Contracts Coverage Report\n\n${rows}\n_Threshold: ${threshold}%. Ratchet upward in \`.github/workflows/ci.yml\` as coverage improves._`;
 
-            await github.rest.issues.createComment({
+            const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body,
             });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
       - name: Upload LCOV report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: contracts-coverage-lcov
           path: contracts/coverage.lcov
+      - name: Upload coverage to Codecov (contracts)
+        if: ${{ secrets.CODECOV_TOKEN != '' }}
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: contracts/coverage.lcov
+          flags: contracts
+          fail_ci_if_error: false
 
   api:
     name: Backend API (NestJS)
@@ -240,7 +273,7 @@ jobs:
           cache: "npm"
           cache-dependency-path: api/package-lock.json
       - name: Install Dependencies
-        run: cd api && npm install --legacy-peer-deps
+        run: cd api && npm ci --legacy-peer-deps
       # Wait for PostgreSQL to be ready (health check may pass before DB is fully ready)
       - name: Wait for PostgreSQL
         run: |
@@ -295,9 +328,9 @@ jobs:
         run: cd api && npm run migration:run
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/carbonchain
-      # #48 — run unit tests
-      - name: Run Unit Tests
-        run: cd api && npm run test
+      # #48 / #249 — run unit tests once with coverage enabled
+      - name: Run Unit Tests & Coverage
+        run: cd api && npm run test:cov
       # #1365 — start local Stellar standalone container for offline deterministic E2E tests
       - name: Start local Stellar standalone container
         run: |
@@ -320,15 +353,20 @@ jobs:
           STELLAR_FRIENDBOT_URL: http://localhost:8000/friendbot
           IPFS_API_KEY: ci-test-ipfs-api-key
           IPFS_SECRET_KEY: ci-test-ipfs-secret-key
-      # #249 — generate test coverage report
-      - name: Generate Coverage Report
-        run: cd api && npm run test:cov
       # #249 — upload coverage artifacts
       - name: Upload Coverage Report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: api-coverage-report
           path: api/coverage
+      - name: Upload coverage to Codecov (api)
+        if: ${{ secrets.CODECOV_TOKEN != '' }}
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: api/coverage/lcov.info
+          flags: api
+          fail_ci_if_error: false
 
   deploy:
     name: Testnet Deploy + Smoke Tests
@@ -341,9 +379,9 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master (stable)
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master (1.91.0)
         with:
-          toolchain: stable
+          toolchain: "1.91.0"
           targets: wasm32v1-none
       - name: Rust Cache
         uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
@@ -372,7 +410,7 @@ jobs:
           ADMIN_SECRET_KEY: ${{ secrets.TESTNET_ADMIN_SECRET_KEY }}
         run: |
           chmod +x scripts/deploy-testnet.sh scripts/smoke-test.sh
-          ./scripts/deploy-testnet.sh
+          ./scripts/deploy-testnet.sh --skip-smoke-tests
       # #496 — inject deployed contract IDs into the environment so downstream
       # steps (smoke tests, future API integration) can read them without
       # manual copy-paste from the JSON artifact.
@@ -512,6 +550,14 @@ jobs:
           echo "OK — release '${RELEASE}' confirmed in ${FOUND} bundle file(s)."
       - name: Run Tests
         run: cd frontend && npm run test:ci
+      - name: Upload coverage to Codecov (frontend)
+        if: ${{ secrets.CODECOV_TOKEN != '' }}
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: frontend/coverage/lcov.info
+          flags: frontend
+          fail_ci_if_error: false
       # Issue #963 — accessibility conformance gate. Runs axe against the primary
       # flows and fails the build on any serious or critical violation
       # (WCAG 2.1 AA; AAA is out of scope).

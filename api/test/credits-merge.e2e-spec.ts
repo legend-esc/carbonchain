@@ -67,7 +67,13 @@ describe('CreditsController POST /credits/merge (e2e)', () => {
       .overrideProvider(CreditsService)
       .useValue(buildMockService(mergeImpl))
       .overrideGuard(JwtAuthGuard)
-      .useValue({ canActivate: () => true })
+      .useValue({
+        canActivate: (context: any) => {
+          const req = context.switchToHttp().getRequest();
+          req.user = { account: CALLER };
+          return true;
+        },
+      })
       .compile();
 
     const instance = moduleFixture.createNestApplication();
@@ -191,5 +197,41 @@ describe('CreditsController POST /credits/merge (e2e)', () => {
       .set('Authorization', 'Bearer test-token')
       .send(validMergeBody)
       .expect(400);
+  });
+
+  // ── 7. Caller binding & mismatch rejection (#1524) ───────────────────────
+
+  it('binds caller exclusively from req.user.account even when callerPublicKey is omitted', async () => {
+    const mergeSpy = jest.fn().mockResolvedValue(mergedResponse);
+    app = await createApp(mergeSpy);
+
+    await request(app.getHttpServer())
+      .post('/credits/merge')
+      .set('Authorization', 'Bearer test-token')
+      .send({ creditIds: ['credit-aaa', 'credit-bbb'], nonce: 1 })
+      .expect(201);
+
+    expect(mergeSpy).toHaveBeenCalledWith(
+      CALLER,
+      ['credit-aaa', 'credit-bbb'],
+      1,
+    );
+  });
+
+  it('returns 403 Forbidden when dto.callerPublicKey does not match req.user.account', async () => {
+    const mergeSpy = jest.fn().mockResolvedValue(mergedResponse);
+    app = await createApp(mergeSpy);
+
+    await request(app.getHttpServer())
+      .post('/credits/merge')
+      .set('Authorization', 'Bearer test-token')
+      .send({
+        callerPublicKey: 'GOTHERACCOUNT00000000000000000000000000000000000000000000',
+        creditIds: ['credit-aaa', 'credit-bbb'],
+        nonce: 1,
+      })
+      .expect(403);
+
+    expect(mergeSpy).not.toHaveBeenCalled();
   });
 });

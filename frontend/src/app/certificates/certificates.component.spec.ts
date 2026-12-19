@@ -112,9 +112,14 @@ describe('CertificatesComponent — PDF Blob Response Handling', () => {
     expect(passedBlob.type).toBe('application/pdf');
     expect(passedBlob.size).toBe(realPdfBlob.size);
 
-    expect(component.pdfUrl()).toBe('blob:http://localhost/mock-pdf-uuid');
+    expect(component.pdfUrl()).toBeTruthy();
     expect(component.pdfLoading()).toBe(false);
     expect(component.pdfError()).toBeNull();
+
+    fixture.detectChanges();
+    const iframe: HTMLIFrameElement | null = fixture.nativeElement.querySelector('iframe.pdf-frame');
+    expect(iframe).toBeTruthy();
+    expect(iframe?.getAttribute('src')).toBe('blob:http://localhost/mock-pdf-uuid');
   });
 
   it('handles actual PDF blob download with synthetic anchor click and cleanup', async () => {
@@ -174,5 +179,24 @@ describe('CertificatesComponent — PDF Blob Response Handling', () => {
     expect(createObjectURLSpy).toHaveBeenCalled();
     component.ngOnDestroy();
     expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:http://localhost/mock-pdf-uuid');
+  });
+
+  it('displays retirement date in actual year instead of 1970 and no nested <main>', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelectorAll('main').length).toBe(0);
+    expect(el.textContent).toContain('2024');
+    expect(el.textContent).not.toContain('1970');
+  });
+
+  it('displays fractional tonnes accurately', () => {
+    component.record.set({ ...mockRetirementRecord, tonnes_retired: '1500000' });
+    expect(component.tonnesDisplay()).toBe('1.5 tonnes');
+
+    component.record.set({ ...mockRetirementRecord, tonnes_retired: '250000' });
+    expect(component.tonnesDisplay()).toBe('0.25 tonnes');
   });
 });

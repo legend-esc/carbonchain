@@ -1,4 +1,4 @@
-import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, HostListener, inject, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
@@ -7,13 +7,14 @@ import { ApiService } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
 import { ToastService } from '../core/services/toast.service';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
+import { StellarAddressValidatorDirective } from '../shared/validators/stellar-address.validator';
 
 @Component({
   selector: 'app-admin',
   standalone: true,
-  imports: [CommonModule, FormsModule, AdminVerifiersComponent],
+  imports: [CommonModule, FormsModule, AdminVerifiersComponent, StellarAddressValidatorDirective],
   template: `
-    <main class="admin-panel">
+    <section class="admin-panel" aria-label="Admin Panel">
       <h1 class="panel-title">Admin Panel</h1>
 
       <!-- ── Verifier Management ──────────────────────────────────────────── -->
@@ -178,14 +179,19 @@ import { StellarWalletService } from '../core/services/stellar-wallet.service';
               type="text"
               placeholder="G…"
               [(ngModel)]="stakeCheckAddress"
+              stellarAddress
+              #stakeCheckField="ngModel"
               [disabled]="isCheckingStake()"
               aria-label="Verifier address to check stake balance"
             />
+            @if (stakeCheckField.invalid && (stakeCheckField.dirty || stakeCheckField.touched)) {
+              <span class="field-error" role="alert">Enter a valid Stellar G… address.</span>
+            }
           </div>
           <button
             class="btn btn-ghost btn-self-end"
             (click)="checkVerifierStake()"
-            [disabled]="isCheckingStake() || !stakeCheckAddress.trim()"
+            [disabled]="isCheckingStake() || !stakeCheckAddress.trim() || stakeCheckField.invalid"
           >
             {{ isCheckingStake() ? 'Checking…' : 'Check Stake' }}
           </button>
@@ -229,9 +235,14 @@ import { StellarWalletService } from '../core/services/stellar-wallet.service';
               type="text"
               placeholder="G…"
               [(ngModel)]="slashAddress"
+              stellarAddress
+              #slashAddressField="ngModel"
               [disabled]="isSlashing()"
               aria-label="Verifier address to slash"
             />
+            @if (slashAddressField.invalid && (slashAddressField.dirty || slashAddressField.touched)) {
+              <span class="field-error" role="alert">Enter a valid Stellar G… address.</span>
+            }
           </div>
           <div class="form-field form-field--grow">
             <label class="field-label" for="slash-credit-id">Credit ID (hex)</label>
@@ -248,7 +259,12 @@ import { StellarWalletService } from '../core/services/stellar-wallet.service';
           <button
             class="btn btn-danger btn-self-end"
             (click)="openSlashConfirm()"
-            [disabled]="isSlashing() || !slashAddress.trim() || !slashCreditId.trim()"
+            [disabled]="
+              isSlashing() ||
+              !slashAddress.trim() ||
+              slashAddressField.invalid ||
+              !slashCreditId.trim()
+            "
           >
             {{ isSlashing() ? 'Slashing…' : 'Slash 10%' }}
           </button>
@@ -282,7 +298,7 @@ import { StellarWalletService } from '../core/services/stellar-wallet.service';
           {{ contractPaused() ? 'Unpause Contract' : 'Pause Contract' }}
         </button>
       </section>
-    </main>
+    </section>
 
     <!-- ── Pause confirmation modal ─────────────────────────────────────── -->
     @if (showPauseConfirm()) {
@@ -404,6 +420,12 @@ import { StellarWalletService } from '../core/services/stellar-wallet.service';
         font-family: monospace;
         font-size: 0.85em;
       }
+      .field-error {
+        display: block;
+        color: #c62828;
+        font-size: 0.8rem;
+        margin-top: 0.25rem;
+      }
     `,
   ],
 })
@@ -460,6 +482,15 @@ export class AdminComponent implements OnInit {
   protected readonly showPauseConfirm = signal(false);
   protected readonly isPausing = signal(false);
   protected readonly pauseError = signal<string | null>(null);
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    if (this.showSlashConfirm()) {
+      this.closeSlashConfirm();
+    } else if (this.showPauseConfirm()) {
+      this.closePauseConfirm();
+    }
+  }
 
   ngOnInit(): void {
     void this.loadStats();

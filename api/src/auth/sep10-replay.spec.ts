@@ -118,6 +118,11 @@ describe('SEP-10 replay protection (Issue #932)', () => {
               .mockImplementation((key: string) =>
                 Promise.resolve(cacheStore.get(key) ?? null),
               ),
+            getDel: jest.fn().mockImplementation(async (key: string) => {
+              const value = cacheStore.get(key) ?? null;
+              cacheStore.delete(key);
+              return value;
+            }),
             set: jest.fn().mockImplementation((key: string, value: unknown) => {
               cacheStore.set(key, value);
               return Promise.resolve();
@@ -125,6 +130,11 @@ describe('SEP-10 replay protection (Issue #932)', () => {
             del: jest.fn().mockImplementation((key: string) => {
               cacheStore.delete(key);
               return Promise.resolve();
+            }),
+            incrWithExpire: jest.fn().mockImplementation(async (key: string) => {
+              const next = Number(cacheStore.get(key) ?? 0) + 1;
+              cacheStore.set(key, next);
+              return next;
             }),
           },
         },
@@ -189,6 +199,27 @@ describe('SEP-10 replay protection (Issue #932)', () => {
       await expect(service.verifyAndIssueToken(xdr)).rejects.toThrow(
         UnauthorizedException,
       );
+    });
+
+    it('accepts at most one of many concurrent submissions of the same challenge', async () => {
+      const nonce = Buffer.from(Keypair.random().rawPublicKey()).toString(
+        'base64',
+      );
+      const xdr = seedChallengeAndSign(nonce);
+
+      const results = await Promise.allSettled(
+        Array.from({ length: 5 }, () => service.verifyAndIssueToken(xdr)),
+      );
+
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(4);
+      for (const r of rejected) {
+        expect((r as PromiseRejectedResult).reason).toBeInstanceOf(
+          UnauthorizedException,
+        );
+      }
     });
 
     it('rejects an expired challenge (no nonce in cache)', async () => {

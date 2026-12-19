@@ -29,6 +29,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
+import { CacheService } from '../common/cache.service';
 import {
   nativeToScVal,
   scValToNative,
@@ -58,6 +59,12 @@ export const MAX_LISTINGS = 500;
 
 /** Default page size when `limit` is omitted. */
 const DEFAULT_PAGE_SIZE = 50;
+
+/**
+ * Maximum number of contract pages scanned in a single `getListingsKeyset`
+ * call when in-memory filters discard items from earlier pages.
+ */
+const MAX_FILTER_SCAN_PAGES = 10;
 
 // ── Keyset cursor helpers ─────────────────────────────────────────────────────
 
@@ -146,19 +153,15 @@ export class MarketplaceService {
   private readonly contractId: string;
 
   /**
-   * Issue #940 — In-memory quote cache keyed on "offerId:accountId".
-   * Entries expire after QUOTE_CACHE_TTL_MS milliseconds.
+   * Issue #940 / #1532 — Quote cache TTL in seconds (stored in Redis via CacheService).
    */
-  private readonly quoteCache = new Map<
-    string,
-    { result: QuoteResult; expiresAt: number }
-  >();
-  private static readonly QUOTE_CACHE_TTL_MS = 30_000;
+  private static readonly QUOTE_CACHE_TTL_SECONDS = 30;
 
   constructor(
     private readonly stellarService: StellarService,
     private readonly keypairService: StellarKeypairService,
     private readonly configService: ConfigService,
+    private readonly cacheService: CacheService,
   ) {
     this.contractId = this.configService.get<string>(
       'MARKETPLACE_CONTRACT_ID',
@@ -266,48 +269,69 @@ export class MarketplaceService {
       throw new BadRequestException('Invalid pagination cursor');
     }
 
-    // Fetch one extra offer to detect whether there is a next page.
     const fetchLimit = limit + 1;
-    const args = [
-      nativeToScVal(true, { type: 'bool' }),
-      nativeToScVal(offset, { type: 'u64' }),
-      nativeToScVal(fetchLimit, { type: 'u64' }),
-    ];
+    const matched: Offer[] = [];
+    let currentOffset = offset;
+    let nextOffsetAfterLimit: number | undefined;
+    let contractExhausted = false;
 
-    const retval = await this.stellarService.readContract(
-      this.contractId,
-      'get_active_offers',
-      args,
-    );
+    for (let pageIdx = 0; pageIdx < MAX_FILTER_SCAN_PAGES; pageIdx++) {
+      const args = [
+        nativeToScVal(true, { type: 'bool' }),
+        nativeToScVal(currentOffset, { type: 'u64' }),
+        nativeToScVal(fetchLimit, { type: 'u64' }),
+      ];
 
-    if (!retval) {
-      return { data: [], count: 0 };
+      const retval = await this.stellarService.readContract(
+        this.contractId,
+        'get_active_offers',
+        args,
+      );
+
+      if (!retval) {
+        contractExhausted = true;
+        break;
+      }
+
+      const raw = (
+        scValToNative(retval) as Array<{
+          id: bigint;
+          [key: string]: unknown;
+        }>
+      ).slice(0, fetchLimit);
+
+      if (raw.length === 0) {
+        contractExhausted = true;
+        break;
+      }
+
+      for (let i = 0; i < raw.length; i++) {
+        const offer = this.mapOffer(Number(raw[i].id), raw[i]);
+        if (this.matchesKeysetFilters(offer, params)) {
+          matched.push(offer);
+          if (matched.length === limit) {
+            nextOffsetAfterLimit = currentOffset + i + 1;
+          }
+          if (matched.length > limit) {
+            break;
+          }
+        }
+      }
+
+      currentOffset += raw.length;
+
+      if (matched.length > limit) {
+        break;
+      }
+
+      if (raw.length < fetchLimit) {
+        contractExhausted = true;
+        break;
+      }
     }
 
-    let raw = scValToNative(retval) as Array<{
-      id: bigint;
-      [key: string]: unknown;
-    }>;
-
-    // Apply hard guard.
-    raw = raw.slice(0, fetchLimit);
-
-    // Server-side filter (cheap — runs on the already-small page).
-    let offers = raw.map((item) => this.mapOffer(Number(item.id), item));
-
-    if (params.methodology) {
-      const m = params.methodology.toLowerCase();
-      offers = offers.filter((o) => o.methodology?.toLowerCase() === m);
-    }
-    if (params.minPrice !== undefined) {
-      offers = offers.filter((o) => Number(o.price_xlm) >= params.minPrice!);
-    }
-    if (params.maxPrice !== undefined) {
-      offers = offers.filter((o) => Number(o.price_xlm) <= params.maxPrice!);
-    }
-
-    const hasMore = offers.length > limit;
-    const page = offers.slice(0, limit);
+    const hasMore = matched.length > limit || !contractExhausted;
+    const page = matched.slice(0, limit);
 
     const result: KeysetPage = {
       data: page,
@@ -315,10 +339,39 @@ export class MarketplaceService {
     };
 
     if (hasMore) {
-      result.nextCursor = encodeCursor(offset + limit);
+      const nextOffset =
+        matched.length > limit
+          ? (nextOffsetAfterLimit ?? currentOffset)
+          : currentOffset;
+      result.nextCursor = encodeCursor(nextOffset);
     }
 
     return result;
+  }
+
+  private matchesKeysetFilters(
+    offer: Offer,
+    params: { methodology?: string; minPrice?: number; maxPrice?: number },
+  ): boolean {
+    if (
+      params.methodology &&
+      offer.methodology?.toLowerCase() !== params.methodology.toLowerCase()
+    ) {
+      return false;
+    }
+    if (
+      params.minPrice !== undefined &&
+      Number(offer.price_xlm) < params.minPrice
+    ) {
+      return false;
+    }
+    if (
+      params.maxPrice !== undefined &&
+      Number(offer.price_xlm) > params.maxPrice
+    ) {
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -506,13 +559,13 @@ export class MarketplaceService {
     accountId: string,
     requesterPublicKey?: string,
   ): Promise<QuoteResult> {
-    const cacheKey = `${offerId}:${accountId}`;
-    const now = Date.now();
-
-    const cached = this.quoteCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
-      return cached.result;
+    const cacheKey = `marketplace:quote:${offerId}:${accountId}`;
+    const cached = await this.cacheService.get<QuoteResult>(cacheKey);
+    if (cached) {
+      return cached;
     }
+
+    const now = Date.now();
 
     const offerIdNum = parseInt(offerId, 10);
     if (isNaN(offerIdNum)) {
@@ -612,10 +665,11 @@ export class MarketplaceService {
       cachedAt: new Date(now).toISOString(),
     };
 
-    this.quoteCache.set(cacheKey, {
+    await this.cacheService.set(
+      cacheKey,
       result,
-      expiresAt: now + MarketplaceService.QUOTE_CACHE_TTL_MS,
-    });
+      MarketplaceService.QUOTE_CACHE_TTL_SECONDS,
+    );
 
     return result;
   }

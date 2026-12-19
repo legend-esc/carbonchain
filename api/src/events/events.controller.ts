@@ -1,4 +1,10 @@
-import { Controller, Get, Param, Query } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  NotFoundException,
+  Param,
+  Query,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { EventsService, SorobanEvent } from './events.service';
 
@@ -74,9 +80,11 @@ export class EventsController {
   @ApiResponse({ status: 200, description: 'Event details' })
   @ApiResponse({ status: 404, description: 'Event not found' })
   @Get(':eventId')
-  async getEventById(
-    @Param('eventId') eventId: string,
-  ): Promise<SorobanEvent | undefined> {
-    return this.eventsService.getEventById(eventId);
+  async getEventById(@Param('eventId') eventId: string): Promise<SorobanEvent> {
+    const event = await this.eventsService.getEventById(eventId);
+    if (!event) {
+      throw new NotFoundException(`Event ${eventId} not found`);
+    }
+    return event;
   }
 }

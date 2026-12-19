@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CreditsController } from './credits.controller';
 import { CreditsService } from './credits.service';
@@ -358,6 +359,102 @@ describe('CreditsController — listCredits pagination bounds', () => {
 
       expect(mockCreditsService.listCreditsCursor).toHaveBeenCalled();
       expect(mockCreditsService.listCredits).not.toHaveBeenCalled();
+    });
+  });
+
+  // === listByProject pagination bounds (#1525)
+
+  describe('listByProject pagination bounds', () => {
+    it('passes default page=1 and limit=20', async () => {
+      mockCreditsService.listCreditsByProject.mockResolvedValueOnce({
+        data: [],
+        total: 0,
+        page: 1,
+        limit: 20,
+      });
+
+      await controller.listByProject('PROJ-1');
+
+      expect(mockCreditsService.listCreditsByProject).toHaveBeenCalledWith(
+        'PROJ-1',
+        1,
+        20,
+      );
+    });
+
+    it('clamps limit above 100 down to 100 and page below 1 up to 1', async () => {
+      mockCreditsService.listCreditsByProject.mockResolvedValueOnce({
+        data: [],
+        total: 0,
+        page: 1,
+        limit: 100,
+      });
+
+      await controller.listByProject('PROJ-1', 0, 500);
+
+      expect(mockCreditsService.listCreditsByProject).toHaveBeenCalledWith(
+        'PROJ-1',
+        1,
+        100,
+      );
+    });
+
+    it('clamps negative limit up to 1', async () => {
+      mockCreditsService.listCreditsByProject.mockResolvedValueOnce({
+        data: [],
+        total: 0,
+        page: 2,
+        limit: 1,
+      });
+
+      await controller.listByProject('PROJ-1', 2, -10);
+
+      expect(mockCreditsService.listCreditsByProject).toHaveBeenCalledWith(
+        'PROJ-1',
+        2,
+        1,
+      );
+    });
+  });
+
+  // === mergeCredits caller binding (#1524)
+
+  describe('mergeCredits caller binding', () => {
+    it('uses req.user.account when callerPublicKey matches or is omitted', async () => {
+      mockCreditsService.mergeCredits.mockResolvedValueOnce({
+        mergedCreditId: 'merged-1',
+        sourceCount: 2,
+      });
+
+      await controller.mergeCredits(
+        {
+          callerPublicKey: 'GUSER_1',
+          creditIds: ['c1', 'c2'],
+          nonce: 1,
+        },
+        { user: { account: 'GUSER_1' } },
+      );
+
+      expect(mockCreditsService.mergeCredits).toHaveBeenCalledWith(
+        'GUSER_1',
+        ['c1', 'c2'],
+        1,
+      );
+    });
+
+    it('throws ForbiddenException when dto.callerPublicKey mismatches req.user.account', async () => {
+      await expect(
+        controller.mergeCredits(
+          {
+            callerPublicKey: 'GOTHER_USER',
+            creditIds: ['c1', 'c2'],
+            nonce: 1,
+          },
+          { user: { account: 'GUSER_1' } },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(mockCreditsService.mergeCredits).not.toHaveBeenCalled();
     });
   });
 });

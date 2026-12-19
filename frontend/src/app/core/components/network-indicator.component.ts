@@ -1,6 +1,6 @@
-import { Component, inject, computed, HostListener } from '@angular/core';
+import { Component, DestroyRef, HostListener, computed, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { StellarWalletService } from '../services/stellar-wallet.service';
+import { StellarWalletService, WalletNetwork } from '../services/stellar-wallet.service';
 import { NetworkService, ALL_NETWORKS, NetworkMeta } from '../services/network.service';
 
 /**
@@ -358,18 +358,58 @@ import { NetworkService, ALL_NETWORKS, NetworkMeta } from '../services/network.s
 export class NetworkIndicatorComponent {
   protected readonly wallet = inject(StellarWalletService);
   protected readonly netSvc = inject(NetworkService);
+  private readonly destroyRef = inject(DestroyRef);
 
   protected readonly allNetworks = ALL_NETWORKS;
 
   protected readonly currentMeta = computed(() => this.netSvc.metaFor(this.wallet.network()));
 
   protected readonly expectedLabel = computed(
-    () => this.netSvc.metaFor(this.wallet.network()).label,
+    () =>
+      this.netSvc.metaFor((this.wallet.expectedNetwork?.() ?? 'testnet') as WalletNetwork).label,
   );
+
+  private recheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.recheckTimer !== null) {
+        clearTimeout(this.recheckTimer);
+        this.recheckTimer = null;
+      }
+    });
+  }
 
   async recheck(): Promise<void> {
     await this.wallet.checkNetworkMatch();
     this.netSvc.closeModal();
+  }
+
+  @HostListener('window:focus')
+  onWindowFocus(): void {
+    this.scheduleRecheck();
+  }
+
+  @HostListener('document:visibilitychange')
+  onVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.scheduleRecheck();
+    }
+  }
+
+  private scheduleRecheck(): void {
+    if (!this.wallet.isConnected?.()) {
+      return;
+    }
+    if (this.recheckTimer !== null) {
+      clearTimeout(this.recheckTimer);
+    }
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = null;
+      if (this.wallet.isConnected?.()) {
+        void this.wallet.checkNetworkMatch();
+      }
+    }, 250);
   }
 
   /** Handle keydown on the modal panel (closes on Escape). */

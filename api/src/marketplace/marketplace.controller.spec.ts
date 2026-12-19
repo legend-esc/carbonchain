@@ -1,4 +1,9 @@
-import { NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+import { PATH_METADATA } from '@nestjs/common/constants';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MarketplaceController } from './marketplace.controller';
 import { MarketplaceService } from './marketplace.service';
@@ -14,9 +19,11 @@ describe('MarketplaceController', () => {
     getListingsPaginated: jest.fn(),
     createOffer: jest.fn(),
     getOffer: jest.fn(),
+    buildBuyOfferXdr: jest.fn(),
     getOffersBySeller: jest.fn(),
     cancelOffer: jest.fn(),
     buyOffer: jest.fn(),
+    quoteOffer: jest.fn(),
   };
 
   const VALID_SELLER =
@@ -142,6 +149,49 @@ describe('MarketplaceController', () => {
         'contract rejected',
       );
     });
+
+    it('is marked with @Idempotent()', () => {
+      expect(
+        Reflect.getMetadata('idempotent', MarketplaceController.prototype.createOffer),
+      ).toBe(true);
+    });
+  });
+
+  // === getBuyOfferXdr — buyerPublicKey defaults to req.user.account
+
+  describe('getBuyOfferXdr', () => {
+    it('defaults buyerPublicKey to req.user.account when omitted', async () => {
+      mockMarketplaceService.buildBuyOfferXdr.mockResolvedValueOnce('AAAA==');
+      const result = await controller.getBuyOfferXdr(42, mockReq);
+      expect(mockMarketplaceService.buildBuyOfferXdr).toHaveBeenCalledWith(
+        VALID_SELLER,
+        42,
+      );
+      expect(result).toEqual({ xdr: 'AAAA==' });
+    });
+
+    it('uses valid buyerPublicKey override when provided', async () => {
+      const overrideBuyer =
+        'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
+      mockMarketplaceService.buildBuyOfferXdr.mockResolvedValueOnce('BBBB==');
+      const result = await controller.getBuyOfferXdr(
+        42,
+        mockReq,
+        overrideBuyer,
+      );
+      expect(mockMarketplaceService.buildBuyOfferXdr).toHaveBeenCalledWith(
+        overrideBuyer,
+        42,
+      );
+      expect(result).toEqual({ xdr: 'BBBB==' });
+    });
+
+    it('rejects invalid buyerPublicKey override with BadRequestException', () => {
+      expect(() =>
+        controller.getBuyOfferXdr(42, mockReq, 'invalid-stellar-key'),
+      ).toThrow(BadRequestException);
+      expect(mockMarketplaceService.buildBuyOfferXdr).not.toHaveBeenCalled();
+    });
   });
 
   // === getOffer — passes parsed id
@@ -184,20 +234,27 @@ describe('MarketplaceController', () => {
   describe('cancelOffer', () => {
     it('delegates to the service with the caller account and id', async () => {
       mockMarketplaceService.cancelOffer.mockResolvedValueOnce(undefined);
-      await controller.cancelOffer(42, mockReq);
+      await controller.cancelOffer(42, VALID_SELLER, mockReq);
       expect(mockMarketplaceService.cancelOffer).toHaveBeenCalledWith(
         VALID_SELLER,
         42,
       );
     });
 
+    it('throws ForbiddenException when :address does not match req.user.account', () => {
+      expect(() =>
+        controller.cancelOffer(42, OTHER_SELLER, mockReq),
+      ).toThrow(ForbiddenException);
+      expect(mockMarketplaceService.cancelOffer).not.toHaveBeenCalled();
+    });
+
     it('propagates service errors', async () => {
       mockMarketplaceService.cancelOffer.mockRejectedValueOnce(
         new Error('not owner'),
       );
-      await expect(controller.cancelOffer(42, mockReq)).rejects.toThrow(
-        'not owner',
-      );
+      await expect(
+        controller.cancelOffer(42, VALID_SELLER, mockReq),
+      ).rejects.toThrow('not owner');
     });
   });
 
@@ -216,6 +273,26 @@ describe('MarketplaceController', () => {
     it('propagates service errors (e.g. expired offer)', async () => {
       mockMarketplaceService.buyOffer.mockRejectedValueOnce(new Error('gone'));
       await expect(controller.buyOffer(42, mockReq)).rejects.toThrow('gone');
+    });
+
+    it('is marked with @Idempotent()', () => {
+      expect(
+        Reflect.getMetadata('idempotent', MarketplaceController.prototype.buyOffer),
+      ).toBe(true);
+    });
+  });
+
+  // === quoteOffer — aliased singular & plural routes
+
+  describe('quoteOffer', () => {
+    it('exposes both singular offer/:id/quote and plural offers/:id/quote', () => {
+      const paths = Reflect.getMetadata(
+        PATH_METADATA,
+        MarketplaceController.prototype.quoteOffer,
+      );
+      expect(paths).toEqual(
+        expect.arrayContaining(['offer/:id/quote', 'offers/:id/quote']),
+      );
     });
   });
 });
