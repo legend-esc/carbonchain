@@ -1,7 +1,18 @@
 import * as Joi from 'joi';
 
+// Stellar StrKey formats: secret seeds start with S, contract IDs with C,
+// each followed by 55 base32 characters ([A-Z2-7]).
+const STELLAR_SECRET_KEY_PATTERN = /^S[A-Z2-7]{55}$/;
+const STELLAR_CONTRACT_ID_PATTERN = /^C[A-Z2-7]{55}$/;
+
 export const envValidationSchema = Joi.object({
-  ADMIN_SECRET_KEY: Joi.string().required(),
+  ADMIN_SECRET_KEY: Joi.string()
+    .required()
+    .pattern(STELLAR_SECRET_KEY_PATTERN)
+    .messages({
+      'string.pattern.base':
+        'ADMIN_SECRET_KEY must be a 56-character Stellar secret key starting with S',
+    }),
   DATABASE_URL: Joi.string().required(),
   // #559 — comma-separated read replica connection strings; optional.
   DATABASE_REPLICA_URLS: Joi.string().optional().allow(''),
@@ -16,6 +27,27 @@ export const envValidationSchema = Joi.object({
   IPFS_SECRET_KEY: Joi.string().required(),
   PORT: Joi.number().default(3000),
   FRONTEND_URL: Joi.string().uri().optional(),
+  // #1516 — comma-separated list of allowed CORS origins.
+  CORS_ORIGINS: Joi.string()
+    .optional()
+    .allow('')
+    .custom((value: string, helpers) => {
+      const origins = value
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter((origin) => origin.length > 0);
+      for (const origin of origins) {
+        const { error } = Joi.string().uri().validate(origin);
+        if (error) {
+          return helpers.error('any.invalid');
+        }
+      }
+      return value;
+    })
+    .messages({
+      'any.invalid':
+        'CORS_ORIGINS must be a comma-separated list of valid URIs',
+    }),
   REDIS_URL: Joi.string().uri().optional(),
   LOG_LEVEL: Joi.string()
     .valid('fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent')
@@ -39,4 +71,39 @@ export const envValidationSchema = Joi.object({
    */
   TRUST_PROXY: Joi.number().integer().valid(0, 1).default(0),
   TRUSTED_PROXY_CIDRS: Joi.string().optional().allow(''),
+  // #1516 — Stellar contract IDs (one per deployed contract).
+  CREDIT_REGISTRY_CONTRACT_ID: Joi.string()
+    .optional()
+    .allow('')
+    .pattern(STELLAR_CONTRACT_ID_PATTERN)
+    .messages({
+      'string.pattern.base':
+        'CREDIT_REGISTRY_CONTRACT_ID must be a 56-character Stellar contract ID starting with C',
+    }),
+  MARKETPLACE_CONTRACT_ID: Joi.string()
+    .optional()
+    .allow('')
+    .pattern(STELLAR_CONTRACT_ID_PATTERN)
+    .messages({
+      'string.pattern.base':
+        'MARKETPLACE_CONTRACT_ID must be a 56-character Stellar contract ID starting with C',
+    }),
+  RETIREMENT_CONTRACT_ID: Joi.string()
+    .optional()
+    .allow('')
+    .pattern(STELLAR_CONTRACT_ID_PATTERN)
+    .messages({
+      'string.pattern.base':
+        'RETIREMENT_CONTRACT_ID must be a 56-character Stellar contract ID starting with C',
+    }),
+  MRV_ORACLE_CONTRACT_ID: Joi.string()
+    .optional()
+    .allow('')
+    .pattern(STELLAR_CONTRACT_ID_PATTERN)
+    .messages({
+      'string.pattern.base':
+        'MRV_ORACLE_CONTRACT_ID must be a 56-character Stellar contract ID starting with C',
+    }),
+  // #1516 — shared secret for the upstream KYC compliance webhook.
+  KYC_WEBHOOK_SECRET: Joi.string().optional().min(16).allow(''),
 });

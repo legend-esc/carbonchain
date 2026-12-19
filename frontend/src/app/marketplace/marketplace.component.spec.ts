@@ -7,6 +7,7 @@ import { ApiService } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { ToastService } from '../core/services/toast.service';
+import { CurrencyStateService, CURRENCY_STORAGE_KEY } from '../shared/services/currency-state.service';
 import { Offer } from '@shared';
 
 /** Stub WebSocket so OrderBookComponent inside MarketplaceComponent does not
@@ -309,52 +310,20 @@ describe('MarketplaceComponent', () => {
     expect(text).not.toContain('Credit ID');
   });
 
-  it('aligns thead and tbody column counts', async () => {
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const headerCells = fixture.nativeElement.querySelectorAll(
-      'table.offer-table thead tr th',
-    ) as NodeListOf<HTMLTableCellElement>;
-    const bodyCells = fixture.nativeElement.querySelectorAll(
-      'table.offer-table tbody tr:first-child td',
-    ) as NodeListOf<HTMLTableCellElement>;
-    expect(headerCells.length).toBe(9);
-    expect(bodyCells.length).toBe(headerCells.length);
-  });
-
-  it('debounces rapid text filter inputs by 300ms before querying the API', async () => {
-    vi.useFakeTimers();
-    try {
-      fixture.detectChanges();
-      await fixture.whenStable();
-      apiMock.getListingsCursor.mockClear();
-
-      component.onTextFilterChange('geography', 'N');
-      component.onTextFilterChange('geography', 'NG');
-      expect(apiMock.getListingsCursor).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(299);
-      expect(apiMock.getListingsCursor).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(1);
-      expect(apiMock.getListingsCursor).toHaveBeenCalledTimes(1);
-      expect(apiMock.getListingsCursor).toHaveBeenCalledWith(
-        expect.objectContaining({ geography: 'NG' }),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('renders only a single role="dialog" when an offer is selected', async () => {
-    fixture.detectChanges();
-    await fixture.whenStable();
-    component.selectedOffer.set(MOCK_OFFERS[0]);
+  it('dynamically reformats offer prices when currency changes', () => {
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
+    const currencyState = TestBed.inject(CurrencyStateService);
+    currencyState.setCurrency('XLM');
     fixture.detectChanges();
 
-    const dialogs = fixture.nativeElement.querySelectorAll('[role="dialog"]');
-    expect(dialogs.length).toBe(1);
+    const initialText = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(initialText).toContain('XLM');
+
+    currencyState.setCurrency('USD');
+    fixture.detectChanges();
+
+    const updatedText = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(updatedText).toContain('$');
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
   });
 });

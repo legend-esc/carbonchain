@@ -11,10 +11,11 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { ReconciliationService } from './reconciliation.service';
+import { ReconciliationService, RECONCILIATION_LOCK_KEY } from './reconciliation.service';
 import { CreditEntity } from '../credits/credit.entity';
 import { StellarService } from '../stellar/stellar.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
+import { CacheService } from '../common/cache.service';
 import { CreditStatus } from '../../../shared';
 import client from 'prom-client';
 
@@ -48,6 +49,10 @@ const mockConfigService = {
 const mockDataSource = { query: jest.fn().mockResolvedValue([]) };
 const mockWebhooksService = {
   triggerWebhooks: jest.fn().mockResolvedValue(undefined),
+};
+const mockCacheService = {
+  setIfAbsent: jest.fn().mockResolvedValue(true),
+  del: jest.fn().mockResolvedValue(undefined),
 };
 
 let inMemoryCredits: CreditEntity[] = [];
@@ -88,6 +93,7 @@ describe('ReconciliationService', () => {
         { provide: ConfigService, useValue: mockConfigService },
         { provide: getDataSourceToken(), useValue: mockDataSource },
         { provide: WebhooksService, useValue: mockWebhooksService },
+        { provide: CacheService, useValue: mockCacheService },
       ],
     }).compile();
 
@@ -101,7 +107,9 @@ describe('ReconciliationService', () => {
       const creditId = 'deadbeef';
       inMemoryCredits.push(makeCredit(creditId, CreditStatus.Active));
 
-      jest.spyOn(service, 'fetchChainStatus').mockResolvedValueOnce('retired');
+      jest
+        .spyOn(service, 'fetchChainCredit')
+        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
 
       const drifts = await service.reconcileIds([creditId]);
 
@@ -116,11 +124,42 @@ describe('ReconciliationService', () => {
       );
     });
 
+    it('detects and corrects owner and tonnes drift', async () => {
+      const creditId = 'deadbeef';
+      inMemoryCredits.push(makeCredit(creditId, CreditStatus.Active));
+
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: CreditStatus.Active,
+        owner: 'GNEWOWNER',
+        tonnes: '500000',
+      });
+
+      const drifts = await service.reconcileIds([creditId]);
+
+      expect(drifts).toHaveLength(1);
+      expect(drifts[0]).toMatchObject({
+        creditId,
+        dbOwner: 'GOWNER',
+        chainOwner: 'GNEWOWNER',
+        dbTonnes: '1000000',
+        chainTonnes: '500000',
+      });
+      expect(mockCreditRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: creditId,
+          owner: 'GNEWOWNER',
+          tonnes: '500000',
+        }),
+      );
+    });
+
     it('logs a discrepancy row for each drift', async () => {
       const creditId = 'deadbeef';
       inMemoryCredits.push(makeCredit(creditId, CreditStatus.Active));
 
-      jest.spyOn(service, 'fetchChainStatus').mockResolvedValueOnce('retired');
+      jest
+        .spyOn(service, 'fetchChainCredit')
+        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
 
       await service.reconcileIds([creditId]);
 
@@ -134,9 +173,11 @@ describe('ReconciliationService', () => {
       const creditId = 'aabbccdd';
       inMemoryCredits.push(makeCredit(creditId, CreditStatus.Active));
 
-      jest
-        .spyOn(service, 'fetchChainStatus')
-        .mockResolvedValueOnce(CreditStatus.Active);
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: CreditStatus.Active,
+        owner: 'GOWNER',
+        tonnes: '1000000',
+      });
 
       const drifts = await service.reconcileIds([creditId]);
       expect(drifts).toHaveLength(0);
@@ -147,14 +188,16 @@ describe('ReconciliationService', () => {
       const creditId = 'ff001122';
       inMemoryCredits.push(makeCredit(creditId, CreditStatus.Active));
 
-      jest.spyOn(service, 'fetchChainStatus').mockResolvedValueOnce(null);
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce(null);
 
       const drifts = await service.reconcileIds([creditId]);
       expect(drifts).toHaveLength(0);
     });
 
     it('skips a credit not found in the DB', async () => {
-      jest.spyOn(service, 'fetchChainStatus').mockResolvedValueOnce('retired');
+      jest
+        .spyOn(service, 'fetchChainCredit')
+        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
       const drifts = await service.reconcileIds(['nonexistent']);
       expect(drifts).toHaveLength(0);
     });
@@ -167,10 +210,36 @@ describe('ReconciliationService', () => {
       await expect(service.runNightlyReconciliation()).resolves.not.toThrow();
     });
 
+    it('skips execution when distributed Redis lock is already held', async () => {
+      mockCacheService.setIfAbsent.mockResolvedValueOnce(false);
+      inMemoryCredits.push(makeCredit('aa', CreditStatus.Active));
+
+      const result = await service.runNightlyReconciliation();
+
+      expect(result).toEqual({ skipped: true, driftCount: 0, correctedCount: 0 });
+      expect(mockCreditRepo.find).not.toHaveBeenCalled();
+      expect(mockCacheService.del).not.toHaveBeenCalled();
+    });
+
+    it('releases distributed Redis lock after execution', async () => {
+      mockCacheService.setIfAbsent.mockResolvedValueOnce(true);
+
+      await service.runNightlyReconciliation();
+
+      expect(mockCacheService.setIfAbsent).toHaveBeenCalledWith(
+        RECONCILIATION_LOCK_KEY,
+        expect.objectContaining({ pid: expect.any(Number) }),
+        expect.any(Number),
+      );
+      expect(mockCacheService.del).toHaveBeenCalledWith(RECONCILIATION_LOCK_KEY);
+    });
+
     it('fires a webhook alert when drift is detected', async () => {
       inMemoryCredits.push(makeCredit('aa', CreditStatus.Active));
 
-      jest.spyOn(service, 'fetchChainStatus').mockResolvedValueOnce('retired');
+      jest
+        .spyOn(service, 'fetchChainCredit')
+        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
 
       await service.runNightlyReconciliation();
 
@@ -183,9 +252,11 @@ describe('ReconciliationService', () => {
     it('does NOT fire a webhook when there is no drift', async () => {
       inMemoryCredits.push(makeCredit('bb', CreditStatus.Active));
 
-      jest
-        .spyOn(service, 'fetchChainStatus')
-        .mockResolvedValueOnce(CreditStatus.Active);
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: CreditStatus.Active,
+        owner: 'GOWNER',
+        tonnes: '1000000',
+      });
 
       await service.runNightlyReconciliation();
 
@@ -199,9 +270,13 @@ describe('ReconciliationService', () => {
       );
 
       jest
-        .spyOn(service, 'fetchChainStatus')
-        .mockResolvedValueOnce('retired')
-        .mockResolvedValueOnce(CreditStatus.Active);
+        .spyOn(service, 'fetchChainCredit')
+        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' })
+        .mockResolvedValueOnce({
+          status: CreditStatus.Active,
+          owner: 'GOWNER',
+          tonnes: '1000000',
+        });
 
       await service.runNightlyReconciliation();
 
@@ -213,7 +288,9 @@ describe('ReconciliationService', () => {
 
     it('does not throw when webhook service fails', async () => {
       inMemoryCredits.push(makeCredit('cc', CreditStatus.Active));
-      jest.spyOn(service, 'fetchChainStatus').mockResolvedValueOnce('retired');
+      jest
+        .spyOn(service, 'fetchChainCredit')
+        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
       mockWebhooksService.triggerWebhooks.mockRejectedValueOnce(
         new Error('webhook delivery failed'),
       );
@@ -284,6 +361,29 @@ describe('ReconciliationService', () => {
 
       const result = await service.reconcileOffers();
       expect(result.detected).toBe(0);
+    });
+
+    it('paginates past 500 offers until exhausted', async () => {
+      const page1 = Array.from({ length: 500 }, (_, i) => ({
+        id: BigInt(i + 1),
+        active: true,
+      }));
+      const page2 = [
+        { id: BigInt(501), active: true },
+        { id: BigInt(502), active: false },
+      ];
+      mockStellarService.readContract
+        .mockResolvedValueOnce(page1)
+        .mockResolvedValueOnce(page2);
+
+      const result = await service.reconcileOffers();
+
+      expect(mockStellarService.readContract).toHaveBeenCalledTimes(2);
+      expect(result.detected).toBe(1);
+      expect(mockDataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO reconciliation_discrepancies'),
+        expect.arrayContaining(['offer', '502', 'active', 'closed', false]),
+      );
     });
 
     it('returns 0 and skips gracefully when MARKETPLACE_CONTRACT_ID is not set', async () => {

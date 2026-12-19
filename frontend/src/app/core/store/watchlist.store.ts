@@ -1,6 +1,8 @@
 import { Injectable, computed, signal } from '@angular/core';
 
 import { Offer } from '@shared';
+import { networkSignal } from '../services/wallet-state.signals';
+import { WalletScopedStore } from './wallet-scope';
 
 /**
  * Issue #958 — watchlist with client-side alerts.
@@ -13,7 +15,11 @@ import { Offer } from '@shared';
  * of Phase 3. Persistence is localStorage so the list survives reloads.
  */
 
-const STORAGE_KEY = 'cc_watchlist';
+const STORAGE_KEY_PREFIX = 'cc_watchlist';
+
+export function watchlistStorageKey(network: string | null = networkSignal()): string {
+  return network ? `${STORAGE_KEY_PREFIX}:${network}` : STORAGE_KEY_PREFIX;
+}
 
 export interface WatchEntry {
   /** Project id, credit id, or 'market' — whatever the chart series is keyed on. */
@@ -35,7 +41,7 @@ export interface WatchAlert {
 }
 
 @Injectable({ providedIn: 'root' })
-export class WatchlistStore {
+export class WatchlistStore extends WalletScopedStore {
   private readonly _entries = signal<WatchEntry[]>(this.read());
   /** Alerts raised by the most recent `evaluate()` call. */
   private readonly _alerts = signal<WatchAlert[]>([]);
@@ -44,6 +50,15 @@ export class WatchlistStore {
   readonly alerts = this._alerts.asReadonly();
   readonly isEmpty = computed(() => this._entries().length === 0);
   readonly alertCount = computed(() => this._alerts().length);
+
+  constructor() {
+    super();
+    try {
+      this.watchScope(() => this.reloadForScope());
+    } catch {
+      // Instantiated directly outside an injection context (e.g., unit tests).
+    }
+  }
 
   /** True when `key` is already being watched. */
   isWatching(key: string): boolean {
@@ -130,10 +145,17 @@ export class WatchlistStore {
     this._alerts.set([]);
   }
 
+  /** Reload entries for the active network scope and drop stale alerts. */
+  reloadForScope(): void {
+    this._alerts.set([]);
+    this._entries.set(this.read());
+    this.clearCacheKey();
+  }
+
   private persist(): void {
     if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this._entries()));
+      localStorage.setItem(watchlistStorageKey(), JSON.stringify(this._entries()));
     } catch {
       // Private-mode / quota failures are non-fatal: the watchlist stays in memory.
     }
@@ -142,7 +164,7 @@ export class WatchlistStore {
   private read(): WatchEntry[] {
     if (typeof localStorage === 'undefined') return [];
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(watchlistStorageKey());
       if (!raw) return [];
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];

@@ -5,7 +5,7 @@ import { Repository } from 'typeorm';
 import { StellarService } from '../stellar/stellar.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { rpc } from '@stellar/stellar-sdk';
+import { rpc, scValToNative } from '@stellar/stellar-sdk';
 import { CacheService } from '../common/cache.service';
 import { EventEntity } from './event.entity';
 
@@ -27,6 +27,8 @@ const CREDIT_STATUS_CHANGE_EVENTS = new Set([
 ]);
 
 const MAX_EVENTS_DEFAULT = 10_000;
+const EVENTS_INDEX_LOCK_KEY = 'events:index:lock';
+const EVENTS_INDEX_LOCK_TTL_SECONDS = 25;
 
 /**
  * EventsService - Background event indexer with PostgreSQL storage.
@@ -110,6 +112,8 @@ export class EventsService implements OnModuleInit {
   /**
    * Background indexer - runs every 30 seconds.
    * Syncs events from all configured contracts.
+   * Guarded by both an in-process flag and a Redis distributed lock so
+   * multiple replicas do not index the same events concurrently.
    */
   @Cron(CronExpression.EVERY_30_SECONDS)
   async indexEvents(): Promise<void> {
@@ -118,6 +122,28 @@ export class EventsService implements OnModuleInit {
         'Skipping indexEvents — previous run still in progress',
       );
       return;
+    }
+
+    let lockAcquired = false;
+    if (typeof this.cache.setIfAbsent === 'function') {
+      try {
+        lockAcquired = await this.cache.setIfAbsent(
+          EVENTS_INDEX_LOCK_KEY,
+          process.pid,
+          EVENTS_INDEX_LOCK_TTL_SECONDS,
+        );
+        if (!lockAcquired) {
+          this.logger.debug(
+            'Skipping indexEvents — distributed lock held by another instance',
+          );
+          return;
+        }
+      } catch (error) {
+        // Redis unavailable — fall back to local in-process guard
+        this.logger.debug(
+          `Redis lock unavailable for indexEvents, proceeding locally: ${(error as Error).message}`,
+        );
+      }
     }
 
     this.isIndexing = true;
@@ -134,6 +160,9 @@ export class EventsService implements OnModuleInit {
       this.logger.error(`Failed to index events: ${(error as Error).message}`);
     } finally {
       this.isIndexing = false;
+      if (lockAcquired) {
+        await this.cache.del(EVENTS_INDEX_LOCK_KEY);
+      }
     }
   }
 
@@ -254,17 +283,46 @@ export class EventsService implements OnModuleInit {
 
   private parseEventType(event: rpc.Api.EventResponse): string {
     const topics = event.topic || [];
-    if (topics.length > 0) {
-      const firstTopic = topics[0];
-      if (typeof firstTopic === 'string') {
-        return firstTopic;
-      }
+    if (topics.length === 0) {
+      return 'unknown';
     }
+
+    const firstTopic = topics[0] as unknown;
+    if (typeof firstTopic === 'string') {
+      return firstTopic || 'unknown';
+    }
+
+    try {
+      const decoded = scValToNative(
+        firstTopic as Parameters<typeof scValToNative>[0],
+      );
+      if (typeof decoded === 'string' && decoded.length > 0) {
+        return decoded;
+      }
+      if (decoded !== null && decoded !== undefined) {
+        const str = String(decoded);
+        return str.length > 0 ? str : 'unknown';
+      }
+    } catch (error) {
+      this.logger.debug(
+        `Failed to decode ScVal event topic: ${(error as Error).message}`,
+      );
+    }
+
     return 'unknown';
   }
 
   private parseEventTimestamp(event: rpc.Api.EventResponse): number {
-    // Use ledger timestamp or current time as fallback
+    const raw = (event as { ledgerClosedAt?: string | number }).ledgerClosedAt;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
+    }
+    if (typeof raw === 'string' && raw.length > 0) {
+      const parsedMs = Date.parse(raw);
+      if (Number.isFinite(parsedMs)) {
+        return Math.floor(parsedMs / 1000);
+      }
+    }
     return Math.floor(Date.now() / 1000);
   }
 
@@ -314,7 +372,7 @@ export class EventsService implements OnModuleInit {
       .createQueryBuilder('e')
       .orderBy('e.ledger', 'DESC')
       .addOrderBy('e.id', 'DESC')
-      .take(pageSize);
+      .take(pageSize + 1);
 
     if (contractId) {
       qb.andWhere('e.contractId = :contractId', { contractId });
@@ -344,8 +402,10 @@ export class EventsService implements OnModuleInit {
     }
 
     const rows = await qb.getMany();
+    const hasMore = rows.length > pageSize;
+    const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
 
-    const events = rows.map((e) => ({
+    const events = pageRows.map((e) => ({
       id: e.id,
       type: e.eventType,
       contractId: e.contractId,
@@ -354,10 +414,9 @@ export class EventsService implements OnModuleInit {
       data: e.data,
     }));
 
-    // nextCursor is the id of the last row returned; null when the page is
-    // smaller than pageSize (no more rows exist).
-    const nextCursor =
-      rows.length === pageSize ? rows[rows.length - 1].id : null;
+    // nextCursor is the id of the last row returned; null when there are no
+    // additional rows beyond pageSize.
+    const nextCursor = hasMore ? pageRows[pageRows.length - 1].id : null;
 
     return { events, nextCursor };
   }

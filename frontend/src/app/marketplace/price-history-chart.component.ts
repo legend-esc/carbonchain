@@ -271,7 +271,7 @@ export class PriceHistoryChartComponent {
       const price = b.minPrice + (b.maxPrice - b.minPrice) * t;
       return {
         value: t,
-        y: this.padding.top + plotH * t,
+        y: this.padding.top + plotH * (1 - t),
         label: this.formatPrice(price),
       };
     });

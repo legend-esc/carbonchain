@@ -6,8 +6,21 @@ import {
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger, Injectable } from '@nestjs/common';
+import { Logger, Injectable, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { buildCorsOptions } from '../common/cors.config';
+import { MarketplaceService } from './marketplace.service';
+import { CacheService } from '../common/cache.service';
+
+const ALLOWED_ROOM_PATTERN = /^(offers|credit:[0-9a-f]{64})$/i;
+const STATS_CACHE_KEY = 'marketplace:gateway:stats';
+const STATS_CACHE_TTL_SEC = 30;
+
+interface CachedMarketplaceStats {
+  activeOffers: number;
+  dailyVolume: number;
+  averagePrice: number;
+}
 
 /**
  * Issue #1299: WebSocket Gateway for Real-Time Marketplace Feeds
@@ -16,7 +29,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
  */
 @WebSocketGateway({
   namespace: '/marketplace',
-  cors: { origin: process.env.CORS_ORIGIN || 'http://localhost:3000' },
+  cors: buildCorsOptions(),
 })
 @Injectable()
 export class MarketplaceGateway
@@ -28,7 +41,11 @@ export class MarketplaceGateway
   private readonly logger = new Logger(MarketplaceGateway.name);
   private clientSubscriptions = new Map<string, Set<string>>();
 
-  constructor(private eventEmitter: EventEmitter2) {}
+  constructor(
+    private eventEmitter: EventEmitter2,
+    @Optional() private readonly marketplaceService?: MarketplaceService,
+    @Optional() private readonly cacheService?: CacheService,
+  ) {}
 
   /**
    * Handle client connection
@@ -51,7 +68,18 @@ export class MarketplaceGateway
    */
   @SubscribeMessage('subscribe')
   handleSubscribe(client: Socket, data: { room: string }): void {
-    const { room } = data;
+    const room = data?.room;
+    if (typeof room !== 'string' || !ALLOWED_ROOM_PATTERN.test(room)) {
+      this.logger.warn(
+        `Client ${client.id} attempted to subscribe to invalid room: ${String(room)}`,
+      );
+      client.emit('error', {
+        message: 'Invalid room name',
+        room,
+      });
+      return;
+    }
+
     client.join(`marketplace:${room}`);
     this.clientSubscriptions.get(client.id)?.add(room);
     this.logger.debug(`Client ${client.id} subscribed to ${room}`);
@@ -142,14 +170,58 @@ export class MarketplaceGateway
    * Get real-time marketplace statistics
    */
   @SubscribeMessage('getStats')
-  handleGetStats(client: Socket): void {
-    // Could fetch from cache or database
-    client.emit('stats', {
-      activeOffers: 1200,
-      dailyVolume: 50000,
-      averagePrice: 25.5,
-      connectedBuyers: this.server.engine.clientsCount,
-    });
+  async handleGetStats(client: Socket): Promise<void> {
+    const connectedBuyers = this.server?.engine?.clientsCount ?? 0;
+
+    try {
+      let stats =
+        await this.cacheService?.get<CachedMarketplaceStats>(STATS_CACHE_KEY);
+
+      if (!stats) {
+        const offers = this.marketplaceService
+          ? await this.marketplaceService.getListings()
+          : [];
+        const oneDayAgoSec = Math.floor(Date.now() / 1000) - 86400;
+
+        const activeOffers = offers.length;
+        const dailyVolume = offers
+          .filter((o) => Number(o.created_at) >= oneDayAgoSec)
+          .reduce((sum, o) => sum + (Number(o.tonnes_available) || 0), 0);
+        const averagePrice =
+          activeOffers > 0
+            ? Number(
+                (
+                  offers.reduce(
+                    (sum, o) => sum + (Number(o.price_xlm) || 0),
+                    0,
+                  ) / activeOffers
+                ).toFixed(4),
+              )
+            : 0;
+
+        stats = { activeOffers, dailyVolume, averagePrice };
+        await this.cacheService?.set(
+          STATS_CACHE_KEY,
+          stats,
+          STATS_CACHE_TTL_SEC,
+        );
+      }
+
+      client.emit('stats', {
+        ...stats,
+        connectedBuyers,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to fetch live marketplace stats: ${(err as Error).message}`,
+      );
+      client.emit('stats', {
+        activeOffers: 0,
+        dailyVolume: 0,
+        averagePrice: 0,
+        connectedBuyers,
+      });
+    }
   }
 
   /**

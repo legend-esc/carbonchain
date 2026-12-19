@@ -1,4 +1,4 @@
-import { Component, inject, OnInit, signal, computed, effect } from '@angular/core';
+import { Component, inject, signal, computed, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -162,7 +162,7 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
         <!-- Summary Cards -->
         <section class="summary-grid" aria-label="Portfolio summary">
           <div class="summary-card">
-            <span class="summary-label">Total Holdings</span>
+            <span class="summary-label">Active Holdings</span>
             <span class="summary-value">{{ totalHoldingsTonnes() | number: '1.4-4' }} t CO₂e</span>
             <span class="summary-sub"
               >{{ activeCreditsCount() }} active credit{{
@@ -180,9 +180,9 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
             >
           </div>
           <div class="summary-card summary-card--neutral">
-            <span class="summary-label">Net Balance</span>
+            <span class="summary-label">Total Issued</span>
             <span class="summary-value">{{ netBalanceTonnes() | number: '1.4-4' }} t CO₂e</span>
-            <span class="summary-sub">Holdings minus retired</span>
+            <span class="summary-sub">Active holdings + retired</span>
           </div>
         </section>
 
@@ -270,7 +270,7 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
                   <path
                     [attr.d]="slicePath(slice)"
                     [attr.fill]="slice.color"
-                    stroke="#fff"
+                    stroke="var(--surface, #fff)"
                     stroke-width="1.5"
                     role="graphics-symbol"
                     [attr.aria-label]="slice.label + ': ' + (slice.share * 100).toFixed(1) + '%'"
@@ -322,10 +322,10 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
       h2 {
         margin: 0 0 1rem;
         font-size: 1rem;
-        color: #444;
+        color: var(--text, #1a1a2e);
       }
       .status {
-        color: #888;
+        color: var(--text-muted, #555);
       }
       .alert {
         padding: 0.75rem 1rem;
@@ -333,9 +333,9 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
         font-size: 0.875rem;
       }
       .alert--error {
-        background: #ffebee;
-        color: #c62828;
-        border: 1px solid #ef9a9a;
+        background: rgba(198, 40, 40, 0.12);
+        color: #ef5350;
+        border: 1px solid rgba(239, 154, 154, 0.5);
       }
 
       /* Summary cards */
@@ -346,8 +346,9 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
         margin-bottom: 1.5rem;
       }
       .summary-card {
-        background: #e3f2fd;
-        border: 1px solid #90caf9;
+        background: var(--surface, #f5f5f5);
+        border: 1px solid var(--border, #ddd);
+        border-left: 4px solid #1976d2;
         border-radius: 8px;
         padding: 1.25rem;
         display: flex;
@@ -355,33 +356,35 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
         gap: 0.25rem;
       }
       .summary-card--retired {
-        background: #ede7f6;
-        border-color: #ce93d8;
+        background: var(--surface, #f5f5f5);
+        border-color: var(--border, #ddd);
+        border-left: 4px solid #7b1fa2;
       }
       .summary-card--neutral {
-        background: #e8f5e9;
-        border-color: #a5d6a7;
+        background: var(--surface, #f5f5f5);
+        border-color: var(--border, #ddd);
+        border-left: 4px solid var(--accent, #4caf50);
       }
       .summary-label {
         font-size: 0.75rem;
         font-weight: 600;
-        color: #555;
+        color: var(--text-muted, #555);
         text-transform: uppercase;
       }
       .summary-value {
         font-size: 1.5rem;
         font-weight: 700;
-        color: #1a1a1a;
+        color: var(--text, #1a1a2e);
       }
       .summary-sub {
         font-size: 0.8rem;
-        color: #666;
+        color: var(--text-muted, #555);
       }
 
       /* Chart cards */
       .card {
-        background: #f9f9f9;
-        border: 1px solid #e0e0e0;
+        background: var(--surface, #f5f5f5);
+        border: 1px solid var(--border, #ddd);
         border-radius: 8px;
         padding: 1.25rem;
         margin-bottom: 1.25rem;
@@ -397,15 +400,15 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
       }
       .bar-label {
         font-size: 10px;
-        fill: #555;
+        fill: var(--text-muted, #555);
       }
       .bar-value {
         font-size: 9px;
-        fill: #333;
+        fill: var(--text, #1a1a2e);
       }
       .axis-label {
         font-size: 9px;
-        fill: #666;
+        fill: var(--text-muted, #555);
       }
 
       /* Pie chart */
@@ -444,7 +447,7 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
         text-align: right;
       }
       .legend-val {
-        color: #666;
+        color: var(--text-muted, #555);
         font-size: 0.8rem;
         min-width: 80px;
       }
@@ -489,7 +492,7 @@ function arcPath(cx: number, cy: number, r: number, start: number, end: number):
     `,
   ],
 })
-export class PortfolioComponent implements OnInit {
+export class PortfolioComponent {
   protected readonly wallet = inject(StellarWalletService);
   protected readonly store = inject(CreditStore);
 
@@ -543,9 +546,9 @@ export class PortfolioComponent implements OnInit {
     return Number(total) / Number(TONNES_SCALE);
   });
 
-  /** Net balance = holdings - retired. */
+  /** Total portfolio tonnes = active holdings + retired (never negative). */
   readonly netBalanceTonnes = computed(
-    () => this.totalHoldingsTonnes() - this.totalRetiredTonnes(),
+    () => this.totalHoldingsTonnes() + this.totalRetiredTonnes(),
   );
 
   /** Bar chart data: vintage year → total active tonnes. */
@@ -613,11 +616,6 @@ export class PortfolioComponent implements OnInit {
       }
       void this.loadFor(pk);
     });
-  }
-
-  async ngOnInit(): Promise<void> {
-    const pk = this.wallet.publicKey();
-    if (pk) await this.loadFor(pk);
   }
 
   private async loadFor(owner: string): Promise<void> {

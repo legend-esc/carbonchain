@@ -36,13 +36,13 @@ describe('VerifierInspectionComponent', () => {
 
   let apiMock = {
     getProject: vi.fn().mockReturnValue(of(mockProject)),
-    reviewVerifierApplication: vi.fn().mockReturnValue(of(null)),
+    inspectProject: vi.fn().mockReturnValue(of({ projectId: 'proj-1', status: 'approved' })),
   };
 
   beforeEach(async () => {
     apiMock = {
       getProject: vi.fn().mockReturnValue(of(mockProject)),
-      reviewVerifierApplication: vi.fn().mockReturnValue(of(null)),
+      inspectProject: vi.fn().mockReturnValue(of({ projectId: 'proj-1', status: 'approved' })),
     };
 
     await TestBed.configureTestingModule({
@@ -118,40 +118,57 @@ describe('VerifierInspectionComponent', () => {
     expect(fixture.nativeElement.querySelector('.modal')).toBeFalsy();
   });
 
-  it('requires a reason before submitting rejection', () => {
+  it('shows validation feedback on empty rejection without locking modal or Cancel button', () => {
     component.openRejectModal();
     component.rejectReason = '';
     fixture.detectChanges();
     const submit = fixture.nativeElement.querySelector('.modal .btn-reject') as HTMLButtonElement;
+    const cancel = fixture.nativeElement.querySelector('.modal .btn-outline') as HTMLButtonElement;
+
     submit.click();
     fixture.detectChanges();
-    // Should have shown error (submitting state) but not called API
-    expect(apiMock.reviewVerifierApplication).not.toHaveBeenCalledWith(
-      expect.anything(),
-      'rejected',
-      expect.anything(),
+
+    expect(component.rejectAttempted()).toBe(true);
+    expect(component.rejectStep()).toBe('open');
+    expect(submit.disabled).toBe(false);
+    expect(cancel.disabled).toBe(false);
+    expect(fixture.nativeElement.querySelector('.field-error')?.textContent).toContain(
+      'A reason is required.',
     );
+    expect(apiMock.inspectProject).not.toHaveBeenCalled();
+
+    cancel.click();
+    fixture.detectChanges();
+    expect(component.rejectStep()).toBe('idle');
+    expect(fixture.nativeElement.querySelector('.modal')).toBeFalsy();
   });
 
-  it('calls reviewVerifierApplication(approved) on Approve click', async () => {
+  it('displays placeholder fallback when satellite images fail to load', () => {
+    component.onImgError('baseline');
+    component.onImgError('current');
+    fixture.detectChanges();
+
+    const placeholders = fixture.nativeElement.querySelectorAll('.img-placeholder');
+    expect(placeholders.length).toBe(2);
+    expect(fixture.nativeElement.querySelectorAll('.sat-img').length).toBe(0);
+  });
+
+  it('calls inspectProject(approved) on Approve click', async () => {
     const btn = fixture.nativeElement.querySelector('.btn-approve') as HTMLButtonElement;
     btn.click();
     await fixture.whenStable();
-    expect(apiMock.reviewVerifierApplication).toHaveBeenCalledWith(
-      'proj-1',
-      'approved',
-      'admin-token',
-    );
+    expect(apiMock.inspectProject).toHaveBeenCalledWith('proj-1', 'approved', 'admin-token');
   });
 
-  it('calls reviewVerifierApplication(rejected) with reason on submit', async () => {
+  it('calls inspectProject(rejected) with rejectReason on submit', async () => {
     component.openRejectModal();
     component.rejectReason = 'Insufficient baseline data';
     await component.submitReject();
-    expect(apiMock.reviewVerifierApplication).toHaveBeenCalledWith(
+    expect(apiMock.inspectProject).toHaveBeenCalledWith(
       'proj-1',
       'rejected',
       'admin-token',
+      'Insufficient baseline data',
     );
   });
 

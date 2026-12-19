@@ -5,8 +5,8 @@ import { authGuard } from './auth.guard';
 import { AuthService } from '../services/auth.service';
 import { ToastService } from '../services/toast.service';
 
-function runGuard() {
-  return TestBed.runInInjectionContext(() => authGuard({} as any, {} as any));
+function runGuard(url = '/dashboard') {
+  return TestBed.runInInjectionContext(() => authGuard({} as any, { url } as any));
 }
 
 describe('authGuard', () => {
@@ -35,9 +35,11 @@ describe('authGuard', () => {
     expect(runGuard()).toBe(true);
   });
 
-  it('should redirect to "/" when not authenticated', () => {
-    const result = runGuard();
-    expect(createUrlTree).toHaveBeenCalledWith(['/']);
+  it('should redirect to "/connect-wallet" with returnUrl when not authenticated', () => {
+    const result = runGuard('/retire');
+    expect(createUrlTree).toHaveBeenCalledWith(['/connect-wallet'], {
+      queryParams: { returnUrl: '/retire' },
+    });
     expect(result).toBe(mockUrlTree);
   });
 

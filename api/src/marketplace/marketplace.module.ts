@@ -10,6 +10,7 @@ import { StellarModule } from '../stellar/stellar.module';
 import { AuthModule } from '../auth/auth.module';
 import { CreditEntity } from '../credits/credit.entity';
 import { RetirementEntity } from '../retirement/retirement.entity';
+import { EventEntity } from '../events/event.entity';
 import { WashTradingDetectorService } from './wash-trading-detector.service';
 // #1304 — OHLCV analytics service.
 import { MarketplaceAnalyticsService } from './marketplace-analytics.service';
@@ -20,7 +21,7 @@ import { MarketplaceAnalyticsService } from './marketplace-analytics.service';
     StellarModule,
     AuthModule,
     // Issue #1321 — provide TypeORM repositories needed by WashTradingDetectorService.
-    TypeOrmModule.forFeature([CreditEntity, RetirementEntity]),
+    TypeOrmModule.forFeature([CreditEntity, RetirementEntity, EventEntity]),
     // EventEmitterModule required by MarketplaceGateway.
     EventEmitterModule.forRoot(),
     // Note: ScheduleModule.forRoot() is already registered globally in AppModule.
