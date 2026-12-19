@@ -1,4 +1,13 @@
-import { Component, inject, signal, computed, OnInit, ElementRef, viewChild } from '@angular/core';
+import {
+  Component,
+  inject,
+  signal,
+  computed,
+  OnInit,
+  OnDestroy,
+  ElementRef,
+  viewChild,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -76,8 +85,8 @@ const FOCUSABLE =
               <span>Methodology</span>
               <select
                 id="filter-methodology"
-                [(ngModel)]="filters.methodology"
-                (ngModelChange)="applyFilters()"
+                [ngModel]="filters().methodology"
+                (ngModelChange)="onSelectFilterChange('methodology', $event)"
               >
                 <option value="">All methodologies</option>
                 @for (m of methodologies; track m) {
@@ -92,8 +101,8 @@ const FOCUSABLE =
                 id="filter-geography"
                 type="text"
                 placeholder="e.g. NG, BR, US"
-                [(ngModel)]="filters.geography"
-                (ngModelChange)="applyFilters()"
+                [ngModel]="filters().geography"
+                (ngModelChange)="onTextFilterChange('geography', $event)"
               />
             </label>
 
@@ -103,8 +112,8 @@ const FOCUSABLE =
                 id="filter-vintage"
                 type="number"
                 placeholder="e.g. 2024"
-                [(ngModel)]="filters.vintageYear"
-                (ngModelChange)="applyFilters()"
+                [ngModel]="filters().vintageYear"
+                (ngModelChange)="onTextFilterChange('vintageYear', $event)"
               />
             </label>
 
@@ -114,8 +123,8 @@ const FOCUSABLE =
                 id="filter-min-tonnes"
                 type="number"
                 placeholder="e.g. 1"
-                [(ngModel)]="filters.minTonnes"
-                (ngModelChange)="applyFilters()"
+                [ngModel]="filters().minTonnes"
+                (ngModelChange)="onTextFilterChange('minTonnes', $event)"
                 min="0"
               />
             </label>
@@ -126,8 +135,8 @@ const FOCUSABLE =
                 id="filter-max-tonnes"
                 type="number"
                 placeholder="e.g. 1000"
-                [(ngModel)]="filters.maxTonnes"
-                (ngModelChange)="applyFilters()"
+                [ngModel]="filters().maxTonnes"
+                (ngModelChange)="onTextFilterChange('maxTonnes', $event)"
                 min="0"
               />
             </label>
@@ -220,6 +229,7 @@ const FOCUSABLE =
                         offer.status
                       }}</span>
                     </td>
+                    <td>{{ selectedPaymentAsset().label }}</td>
                     <td>
                       @if (offer.seller === wallet.publicKey() && offer.status === 'open') {
                         <button
@@ -280,15 +290,7 @@ const FOCUSABLE =
         <!-- Offer detail dialog. Issue #963: focus is trapped and restored. -->
         @if (selectedOffer()) {
           <div class="overlay" (click)="closeOffer()" role="presentation"></div>
-          <div
-            #offerDialog
-            class="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="marketplace-offer-dialog"
-            (keydown)="onDialogKeydown($event)"
-          >
-            <h2 id="marketplace-offer-dialog" class="visually-hidden">Offer details</h2>
+          <div #offerDialog class="modal" (keydown)="onDialogKeydown($event)">
             <app-offer-detail
               [offer]="selectedOffer()!"
               (closed)="closeOffer()"
@@ -621,7 +623,7 @@ const FOCUSABLE =
     `,
   ],
 })
-export class MarketplaceComponent implements OnInit {
+export class MarketplaceComponent implements OnInit, OnDestroy {
   protected readonly auth = inject(AuthService);
   protected readonly wallet = inject(StellarWalletService);
   protected readonly store = inject(MarketplaceStore);
@@ -661,13 +663,15 @@ export class MarketplaceComponent implements OnInit {
     },
   ];
 
-  filters: FilterState = {
+  readonly filters = signal<FilterState>({
     methodology: '',
     geography: '',
     vintageYear: '',
     minTonnes: '',
     maxTonnes: '',
-  };
+  });
+
+  private filterDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Selected payment asset for the Buy action. Defaults to XLM. */
   readonly selectedPaymentAsset = signal(this.paymentAssets[0]);
@@ -697,7 +701,7 @@ export class MarketplaceComponent implements OnInit {
   }
 
   readonly hasActiveFilters = computed(() => {
-    const f = this.filters;
+    const f = this.filters();
     return !!(f.methodology || f.geography || f.vintageYear || f.minTonnes || f.maxTonnes);
   });
 
@@ -715,6 +719,13 @@ export class MarketplaceComponent implements OnInit {
     if (this.auth.isAuthenticated()) {
       await this.load();
       void this.eventsStore.load();
+    }
+  }
+
+  ngOnDestroy(): void {
+    if (this.filterDebounceTimer !== null) {
+      clearTimeout(this.filterDebounceTimer);
+      this.filterDebounceTimer = null;
     }
   }
 
@@ -887,19 +898,40 @@ export class MarketplaceComponent implements OnInit {
     }
   }
 
+  onSelectFilterChange(key: keyof FilterState, value: string): void {
+    this.filters.update((f) => ({ ...f, [key]: value }));
+    this.applyFilters();
+  }
+
+  onTextFilterChange(key: keyof FilterState, value: string | number | null): void {
+    const normalized = value === null || value === undefined ? '' : String(value);
+    this.filters.update((f) => ({ ...f, [key]: normalized }));
+    if (this.filterDebounceTimer !== null) {
+      clearTimeout(this.filterDebounceTimer);
+    }
+    this.filterDebounceTimer = setTimeout(() => {
+      this.filterDebounceTimer = null;
+      this.applyFilters();
+    }, 300);
+  }
+
   applyFilters(): void {
     // Reset to first page on filter change
     void this.load();
   }
 
   resetFilters(): void {
-    this.filters = {
+    if (this.filterDebounceTimer !== null) {
+      clearTimeout(this.filterDebounceTimer);
+      this.filterDebounceTimer = null;
+    }
+    this.filters.set({
       methodology: '',
       geography: '',
       vintageYear: '',
       minTonnes: '',
       maxTonnes: '',
-    };
+    });
     void this.load();
   }
 
@@ -970,12 +1002,13 @@ export class MarketplaceComponent implements OnInit {
   }
 
   private buildParams(): Record<string, string> {
+    const f = this.filters();
     const p: Record<string, string> = { limit: String(this.PAGE_SIZE) };
-    if (this.filters.methodology) p['methodology'] = this.filters.methodology;
-    if (this.filters.geography) p['geography'] = this.filters.geography;
-    if (this.filters.vintageYear) p['vintage_year'] = this.filters.vintageYear;
-    if (this.filters.minTonnes) p['min_tonnes'] = this.filters.minTonnes;
-    if (this.filters.maxTonnes) p['max_tonnes'] = this.filters.maxTonnes;
+    if (f.methodology) p['methodology'] = f.methodology;
+    if (f.geography) p['geography'] = f.geography;
+    if (f.vintageYear) p['vintage_year'] = f.vintageYear;
+    if (f.minTonnes) p['min_tonnes'] = f.minTonnes;
+    if (f.maxTonnes) p['max_tonnes'] = f.maxTonnes;
     return p;
   }
 }
