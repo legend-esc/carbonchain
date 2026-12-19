@@ -100,6 +100,7 @@ export class StellarWalletService {
 
   private readonly _xlmBalance = signal<number | null>(null);
   private readonly _balanceError = signal<string | null>(null);
+  private readonly _isAccountUnfunded = signal<boolean>(false);
 
   private readonly _txStatus = signal<TxStatusState>({
     visible: false,
@@ -143,10 +144,12 @@ export class StellarWalletService {
   /** Issue #965 — the live (network, address) key, mirrored into the shared signals. */
   readonly scopeKey = computed(() => this.scopeOf(this._network(), this._publicKey()));
 
-  /** Latest fetched XLM balance (in stroops -> XLM). */
+  /** Latest fetched XLM balance (in XLM). */
   readonly xlmBalance = this._xlmBalance.asReadonly();
   /** Optional fetch error message. */
   readonly balanceError = this._balanceError.asReadonly();
+  /** True when Horizon returned 404 (account not yet funded on-chain). */
+  readonly isAccountUnfunded = this._isAccountUnfunded.asReadonly();
 
   /** Issue #966 — current balance polling interval in milliseconds. */
   readonly balancePollIntervalMs = computed(() => this._balancePollIntervalMs);
@@ -237,8 +240,14 @@ export class StellarWalletService {
         'unsupported',
       );
     }
-    if (!this.isFreighterInstalled) {
-      throw new WalletError('Freighter wallet extension is not installed.', 'unsupported');
+
+    const provider = this._selectedProvider();
+    const adapter = this.getAvailableAdapters().find((a) => a.id === provider);
+    if (!adapter) {
+      throw new WalletError(`Unsupported wallet provider: ${provider}`, 'unsupported');
+    }
+    if (!adapter.isInstalled()) {
+      throw new WalletError(`${adapter.name} wallet extension is not installed.`, 'unsupported');
     }
 
     if (this._txStatus().visible) {
@@ -247,7 +256,7 @@ export class StellarWalletService {
 
     try {
       return await this.withTimeout(
-        window.freighter!.signTransaction(xdr, { networkPassphrase }),
+        adapter.signTransaction(xdr, networkPassphrase),
         SIGN_TIMEOUT_MS,
       );
     } catch (err) {
@@ -321,9 +330,14 @@ export class StellarWalletService {
 
   /** Returns the Horizon base URL for the active wallet network. */
   getHorizonUrl(): string {
-    return this._network() === 'mainnet'
-      ? 'https://horizon.stellar.org'
-      : 'https://horizon-testnet.stellar.org';
+    switch (this._network()) {
+      case 'mainnet':
+        return 'https://horizon.stellar.org';
+      case 'futurenet':
+        return 'https://horizon-futurenet.stellar.org';
+      default:
+        return 'https://horizon-testnet.stellar.org';
+    }
   }
 
   /** Returns the Stellar Expert explorer URL for a transaction hash. */
@@ -422,18 +436,23 @@ export class StellarWalletService {
   }
 
   private async fetchXlmBalanceFromHorizon(horizonUrl: string, account: string): Promise<number> {
-    // Fetch account data and read XLM balance.
+    // Horizon /accounts/{account} already returns balance in XLM (e.g. "10000.0000000").
     const res = await fetch(`${horizonUrl}/accounts/${account}`);
+    if (res.status === 404) {
+      this._isAccountUnfunded.set(true);
+      return 0;
+    }
     if (!res.ok) {
       throw new Error(`Failed to fetch XLM balance (Horizon ${res.status}).`);
     }
+    this._isAccountUnfunded.set(false);
     const json = (await res.json()) as {
       balances?: Array<{ asset_type: string; balance: string }>;
     };
 
     const xlm = json.balances?.find((b) => b.asset_type === 'native');
-    const stroops = xlm?.balance ?? '0';
-    return Number(stroops) / 1_000_000;
+    const balance = Number(xlm?.balance ?? '0');
+    return Number.isFinite(balance) ? balance : 0;
   }
 
   /** Fetches the current XLM balance for an account from Horizon. */
@@ -476,12 +495,32 @@ export class StellarWalletService {
     }
   }
 
-  /** Returns the current network details from Freighter. */
+  /** Returns the current network details from the active wallet provider. */
   async getNetworkDetails(): Promise<{ network: string; networkPassphrase: string }> {
-    if (!this.isFreighterInstalled) {
-      throw new WalletError('Freighter wallet extension is not installed.', 'unsupported');
+    if (this._selectedProvider() === 'freighter') {
+      if (!this.isFreighterInstalled) {
+        throw new WalletError('Freighter wallet extension is not installed.', 'unsupported');
+      }
+      return window.freighter!.getNetworkDetails();
     }
-    return window.freighter!.getNetworkDetails();
+
+    switch (this._network()) {
+      case 'mainnet':
+        return {
+          network: 'PUBLIC',
+          networkPassphrase: 'Public Global Stellar Network ; September 2015',
+        };
+      case 'futurenet':
+        return {
+          network: 'FUTURENET',
+          networkPassphrase: 'Test SDF Future Network ; October 2022',
+        };
+      default:
+        return {
+          network: 'TESTNET',
+          networkPassphrase: 'Test SDF Network ; September 2015',
+        };
+    }
   }
 
   /**
@@ -489,6 +528,10 @@ export class StellarWalletService {
    * Sets `_networkMismatch` accordingly. Called automatically after connect().
    */
   async checkNetworkMatch(): Promise<boolean> {
+    if (this._selectedProvider() !== 'freighter') {
+      this._networkMismatch.set(false);
+      return true;
+    }
     const stored = this._network();
     if (!stored || !this.isFreighterInstalled) {
       this._networkMismatch.set(false);
@@ -656,6 +699,7 @@ export class StellarWalletService {
     this._networkMismatch.set(false);
     this._xlmBalance.set(null);
     this._balanceError.set(null);
+    this._isAccountUnfunded.set(false);
     this.setNetwork(null);
     this.clearPersistedSession();
   }
