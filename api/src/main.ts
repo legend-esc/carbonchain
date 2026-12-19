@@ -48,43 +48,49 @@ async function bootstrap() {
     }),
   );
 
-  // #38 & #1380 — Swagger/OpenAPI docs at /api/docs with dev test-account auth
+  // #38 & #1380 — Swagger/OpenAPI docs at /api/docs with dev test-account auth.
+  // #1516 — disabled in production unless explicitly enabled via ENABLE_SWAGGER.
   const isProduction = process.env.NODE_ENV === 'production';
-  const devTestToken = !isProduction ? buildSwaggerDevJwt() : null;
+  const swaggerEnabled =
+    !isProduction || process.env.ENABLE_SWAGGER === 'true';
 
-  const config = new DocumentBuilder()
-    .setTitle('CarbonChain API')
-    .setDescription(
-      isProduction
-        ? 'Transparent carbon credit registry and marketplace on Stellar'
-        : 'Transparent carbon credit registry and marketplace on Stellar.\n\n' +
-            '**Development Playground**: Click **"Authorize with Test Account"** in the top bar ' +
-            '(or see `docs/guides/API_PLAYGROUND.md`) to pre-authenticate with a testnet JWT ' +
-            'without manually signing a SEP-10 challenge.',
-    )
-    .setVersion('1.0')
-    .addBearerAuth(
-      {
-        type: 'http',
-        scheme: 'bearer',
-        bearerFormat: 'JWT',
-        description: 'SEP-10 JWT access token',
+  if (swaggerEnabled) {
+    const devTestToken = !isProduction ? buildSwaggerDevJwt() : null;
+
+    const config = new DocumentBuilder()
+      .setTitle('CarbonChain API')
+      .setDescription(
+        isProduction
+          ? 'Transparent carbon credit registry and marketplace on Stellar'
+          : 'Transparent carbon credit registry and marketplace on Stellar.\n\n' +
+              '**Development Playground**: Click **"Authorize with Test Account"** in the top bar ' +
+              '(or see `docs/guides/API_PLAYGROUND.md`) to pre-authenticate with a testnet JWT ' +
+              'without manually signing a SEP-10 challenge.',
+      )
+      .setVersion('1.0')
+      .addBearerAuth(
+        {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description: 'SEP-10 JWT access token',
+        },
+        'bearer',
+      )
+      .build();
+    const document = SwaggerModule.createDocument(app, config);
+
+    SwaggerModule.setup('api/docs', app, document, {
+      swaggerOptions: {
+        persistAuthorization: true,
+        displayRequestDuration: true,
+        tryItOutEnabled: !isProduction,
       },
-      'bearer',
-    )
-    .build();
-  const document = SwaggerModule.createDocument(app, config);
-
-  SwaggerModule.setup('api/docs', app, document, {
-    swaggerOptions: {
-      persistAuthorization: true,
-      displayRequestDuration: true,
-      tryItOutEnabled: !isProduction,
-    },
-    customJsStr: devTestToken
-      ? buildSwaggerPlaygroundScript(devTestToken)
-      : undefined,
-  });
+      customJsStr: devTestToken
+        ? buildSwaggerPlaygroundScript(devTestToken)
+        : undefined,
+    });
+  }
 
   await app.listen(process.env.PORT ?? 3000);
 }
