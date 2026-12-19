@@ -1,11 +1,12 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
+import { FormControl, FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { ActivatedRoute, RouterModule } from '@angular/router';
 import { ApiService } from '../core/services/api.service';
 import { ToastService } from '../core/services/toast.service';
 import { TableSkeletonComponent } from '../shared/components/table-skeleton.component';
+import { stellarAddressValidator } from '../shared/validators/stellar-address.validator';
 
 @Component({
   selector: 'app-verifier-status',
@@ -15,61 +16,69 @@ import { TableSkeletonComponent } from '../shared/components/table-skeleton.comp
     <div class="verifier-status">
       <h1 class="page-title">Verifier Application Status</h1>
 
-      @if (!address()) {
-        <p class="status">Loading…</p>
-      } @else {
-        <div class="lookup-form">
-          <label class="field-label" for="status-address">Stellar Address</label>
-          <div class="lookup-row">
-            <input
-              id="status-address"
-              class="text-input"
-              type="text"
-              placeholder="G…"
-              [(ngModel)]="address"
-              name="address"
-            />
-            <button class="btn btn-primary" (click)="check()">Check Status</button>
-          </div>
-        </div>
-
-        @if (loading()) {
-          <!-- issue #1354: skeleton while application record loads -->
-          <app-table-skeleton
-            [rows]="4"
-            [columns]="['wide', 'normal', 'narrow']"
-            label="Checking application status…"
+      <div class="lookup-form">
+        <label class="field-label" for="status-address">Stellar Address</label>
+        <div class="lookup-row">
+          <input
+            id="status-address"
+            class="text-input"
+            type="text"
+            placeholder="G…"
+            [ngModel]="address()"
+            (ngModelChange)="address.set($event)"
+            name="address"
+            [attr.aria-invalid]="addressError() ? 'true' : null"
           />
-        } @else if (error()) {
-          <p class="alert alert--error" role="alert">{{ error() }}</p>
-        } @else if (app()) {
-          <div class="status-card">
-            <h2>Application for {{ app()!.name || app()!.address }}</h2>
-            <p class="mono">{{ app()!.address }}</p>
-            <p>
-              Status:
-              <span class="badge" [class]="statusClass(app()!.status)">{{ app()!.status }}</span>
-            </p>
-            @if (app()!.reviewedBy) {
-              <p>Reviewed by: {{ app()!.reviewedBy }}</p>
-            }
-            <p class="meta">Submitted: {{ app()!.createdAt | date: 'medium' }}</p>
-            @if (app()!.updatedAt) {
-              <p class="meta">Last updated: {{ app()!.updatedAt | date: 'medium' }}</p>
-            }
-
-            @if (app()!.status === 'pending') {
-              <div class="stake-preview">
-                <h3>Commitment Summary</h3>
-                <p>Documents CID: {{ app()!.documentsCid }}</p>
-                <p>Stake token: {{ app()!.stakeToken }}</p>
-                <p>Stake amount: {{ app()!.stakeAmount }} stroops</p>
-              </div>
-            }
-          </div>
-        } @else if (searched()) {
-          <p class="status">No application found for this address.</p>
+          <button
+            class="btn btn-primary"
+            type="button"
+            (click)="check()"
+            [disabled]="!address().trim() || !!addressError() || loading()"
+          >
+            Check Status
+          </button>
+        </div>
+        @if (addressError()) {
+          <p class="field-error" role="alert">{{ addressError() }}</p>
         }
+      </div>
+
+      @if (loading()) {
+        <!-- issue #1354: skeleton while application record loads -->
+        <app-table-skeleton
+          [rows]="4"
+          [columns]="['wide', 'normal', 'narrow']"
+          label="Checking application status…"
+        />
+      } @else if (error()) {
+        <p class="alert alert--error" role="alert">{{ error() }}</p>
+      } @else if (app()) {
+        <div class="status-card">
+          <h2>Application for {{ app()!.name || app()!.address }}</h2>
+          <p class="mono">{{ app()!.address }}</p>
+          <p>
+            Status:
+            <span class="badge" [class]="statusClass(app()!.status)">{{ app()!.status }}</span>
+          </p>
+          @if (app()!.reviewedBy) {
+            <p>Reviewed by: {{ app()!.reviewedBy }}</p>
+          }
+          <p class="meta">Submitted: {{ app()!.createdAt | date: 'medium' }}</p>
+          @if (app()!.updatedAt) {
+            <p class="meta">Last updated: {{ app()!.updatedAt | date: 'medium' }}</p>
+          }
+
+          @if (app()!.status === 'pending') {
+            <div class="stake-preview">
+              <h3>Commitment Summary</h3>
+              <p>Documents CID: {{ app()!.documentsCid }}</p>
+              <p>Stake token: {{ app()!.stakeToken }}</p>
+              <p>Stake amount: {{ formatStakeXlm(app()!.stakeAmount) }}</p>
+            </div>
+          }
+        </div>
+      } @else if (searched()) {
+        <p class="status">No application found for this address.</p>
       }
     </div>
   `,
@@ -191,6 +200,11 @@ import { TableSkeletonComponent } from '../shared/components/table-skeleton.comp
         color: #c62828;
         border: 1px solid #ef9a9a;
       }
+      .field-error {
+        color: #c62828;
+        font-size: 0.82rem;
+        margin: 0.35rem 0 0;
+      }
     `,
   ],
 })
@@ -200,6 +214,13 @@ export class VerifierStatusComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
 
   readonly address = signal('');
+  private readonly addressControl = new FormControl('', [stellarAddressValidator()]);
+  readonly addressError = computed(() => {
+    const val = this.address().trim();
+    if (!val) return null;
+    this.addressControl.setValue(val, { emitEvent: false });
+    return this.addressControl.invalid ? 'Please enter a valid Stellar public key (G…).' : null;
+  });
   readonly app = signal<{
     address: string;
     name: string | null;
@@ -226,7 +247,7 @@ export class VerifierStatusComponent implements OnInit {
 
   async check(): Promise<void> {
     const addr = this.address().trim();
-    if (!addr) return;
+    if (!addr || this.addressError()) return;
     this.loading.set(true);
     this.error.set(null);
     this.searched.set(true);
@@ -243,15 +264,8 @@ export class VerifierStatusComponent implements OnInit {
               stakeAmount: result.stakeAmount,
               status: result.status,
               reviewedBy: result.reviewedBy,
-              createdAt:
-                typeof result.createdAt === 'number'
-                  ? result.createdAt
-                  : (result.createdAt as any).getTime() / 1000,
-              updatedAt: result.updatedAt
-                ? typeof result.updatedAt === 'number'
-                  ? result.updatedAt
-                  : (result.updatedAt as any).getTime() / 1000
-                : null,
+              createdAt: this.toMillis(result.createdAt),
+              updatedAt: result.updatedAt ? this.toMillis(result.updatedAt) : null,
             }
           : null,
       );
@@ -260,6 +274,25 @@ export class VerifierStatusComponent implements OnInit {
     } finally {
       this.loading.set(false);
     }
+  }
+
+  formatStakeXlm(raw: string | null): string {
+    if (!raw) return '—';
+    const stroops = Number(raw);
+    if (!Number.isFinite(stroops)) return '—';
+    return (
+      (stroops / 10_000_000).toLocaleString('en-US', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 7,
+      }) + ' XLM'
+    );
+  }
+
+  private toMillis(value: number | string | Date): number {
+    if (typeof value === 'number') {
+      return value < 1e12 ? value * 1000 : value;
+    }
+    return new Date(value).getTime();
   }
 
   statusClass(status: string): string {
