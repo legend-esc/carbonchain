@@ -8,6 +8,7 @@ import { ApiService } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { WALLET_ERROR_MESSAGES, normalizeWalletError } from '../core/services/wallet-errors';
+import { PriceDisplayComponent } from '../shared/components/price-display.component';
 
 /**
  * Contract error code for `MarketplaceError::OfferExpired` (309). The API
@@ -18,7 +19,7 @@ export const OFFER_EXPIRED_ERROR_CODE = 309;
 @Component({
   selector: 'app-offer-detail',
   standalone: true,
-  imports: [CommonModule, RouterModule],
+  imports: [CommonModule, RouterModule, PriceDisplayComponent],
   template: `
     @if (expired()) {
       <div class="offer-detail" role="alertdialog" aria-labelledby="offer-expired-heading">
@@ -67,7 +68,13 @@ export const OFFER_EXPIRED_ERROR_CODE = 309;
           <dt>Payment Asset</dt>
           <dd>{{ paymentAssetLabel() }}</dd>
           <dt>Price</dt>
-          <dd>{{ formatPrice(offer()) }}</dd>
+          <dd>
+            @if ((offer().payment_asset_code ?? 'XLM') === 'XLM') {
+              <app-price-display [stroops]="offer().price_raw ?? offer().price_xlm" />
+            } @else {
+              {{ formatPrice(offer()) }}
+            }
+          </dd>
           <dt>Status</dt>
           <dd>
             <span class="badge" [class]="'badge-' + offer().status">{{ offer().status }}</span>
@@ -83,9 +90,21 @@ export const OFFER_EXPIRED_ERROR_CODE = 309;
               <dt>Tonnes</dt>
               <dd>{{ formatTonnes(q.tonnes) }}</dd>
               <dt>Price per Tonne</dt>
-              <dd>{{ formatQuoteAmount(q.pricePerTonne, q.paymentAssetCode) }}</dd>
+              <dd>
+                @if (q.paymentAssetCode === 'XLM') {
+                  <app-price-display [stroops]="q.pricePerTonne" />
+                } @else {
+                  {{ formatQuoteAmount(q.pricePerTonne, q.paymentAssetCode) }}
+                }
+              </dd>
               <dt>Total</dt>
-              <dd class="total">{{ formatQuoteAmount(q.totalPrice, q.paymentAssetCode) }}</dd>
+              <dd class="total">
+                @if (q.paymentAssetCode === 'XLM') {
+                  <app-price-display [stroops]="q.totalPrice" />
+                } @else {
+                  {{ formatQuoteAmount(q.totalPrice, q.paymentAssetCode) }}
+                }
+              </dd>
             </dl>
           </div>
         }
