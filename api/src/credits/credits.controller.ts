@@ -16,6 +16,7 @@ import {
   HttpStatus,
   forwardRef,
   Inject,
+  Optional,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -36,7 +37,11 @@ import { DisputeCreditDto } from './dto/dispute-credit.dto';
 import { ResolveDisputeDto } from './dto/resolve-dispute.dto';
 import { MergeCreditsDto } from './dto/merge-credits.dto';
 import { BatchStatusTransitionDto } from './dto/batch-status-transition.dto';
-import { CreditMetadata, CreditStatus } from '../../../shared';
+import { CreditMetadata, CreditStatus, TONNES_SCALE } from '../../../shared';
+import {
+  DrawdownForecastService,
+  DrawdownProjection,
+} from './drawdown-forecast.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PageResult, CursorPageResult } from './credit.repository';
 import { BulkCreditsDto } from './dto/bulk-credits.dto';
@@ -51,6 +56,8 @@ export class CreditsController {
     private readonly creditsService: CreditsService,
     @Inject(forwardRef(() => RetirementService))
     private readonly retirementService: RetirementService,
+    @Optional()
+    private readonly drawdownForecastService?: DrawdownForecastService,
   ) {}
 
   @ApiOperation({ summary: 'Issue a new carbon credit' })
@@ -220,6 +227,46 @@ export class CreditsController {
     }>
   > {
     return this.creditsService.getCreditProvenance(creditId);
+  }
+
+  @ApiOperation({
+    summary: 'Get inventory drawdown forecast for a credit',
+    description:
+      'Calculates 30, 90, and 180-day moving average retirement velocities and projected months until inventory depletion. Returns null for months when velocity is zero.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'Hex-encoded credit ID',
+    example: 'abc123def456',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Drawdown projection for the requested credit',
+  })
+  @ApiResponse({ status: 404, description: 'Credit not found' })
+  @Get(':id/drawdown-forecast')
+  async getDrawdownForecast(
+    @Param('id') creditId: string,
+  ): Promise<DrawdownProjection> {
+    const credit = await this.creditsService.getCredit(creditId);
+    const currentInventory = Number(BigInt(credit.tonnes)) / Number(TONNES_SCALE);
+    const retirements = await this.retirementService.listRetirements(1, 1000);
+    const history = retirements.data
+      .filter((r) => r.credit_id === creditId)
+      .map((r) => ({
+        date: new Date(
+          r.retired_at > 1e12 ? r.retired_at : r.retired_at * 1000,
+        ),
+        tonnesRetired: Number(BigInt(r.tonnes_retired)) / Number(TONNES_SCALE),
+      }));
+
+    const forecastService =
+      this.drawdownForecastService ?? new DrawdownForecastService();
+    return forecastService.calculateDrawdownProjection(
+      creditId,
+      currentInventory,
+      history,
+    );
   }
 
   @ApiOperation({ summary: 'List credits by project' })
