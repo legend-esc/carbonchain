@@ -10,6 +10,7 @@
  *  - no crash when no projects have coordinates
  */
 import { TestBed, ComponentFixture } from '@angular/core/testing';
+import { provideRouter, Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { ProjectMapComponent, MapProject } from './project-map.component';
 import { ApiService } from '../core/services/api.service';
@@ -84,7 +85,7 @@ describe('ProjectMapComponent', () => {
 
     await TestBed.configureTestingModule({
       imports: [ProjectMapComponent],
-      providers: [{ provide: ApiService, useValue: apiSpy }],
+      providers: [provideRouter([]), { provide: ApiService, useValue: apiSpy }],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ProjectMapComponent);
@@ -186,5 +187,24 @@ describe('ProjectMapComponent', () => {
 
   it('popupProject() starts null', () => {
     expect(component.popupProject()).toBeNull();
+  });
+
+  it('navigates via Angular Router without full page reload when popup link is clicked', () => {
+    const router = TestBed.inject(Router);
+    const navSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    fixture.detectChanges();
+
+    const mapContainer = fixture.nativeElement.querySelector('.project-map') as HTMLElement;
+    const popupHtml = (
+      component as unknown as { buildPopupHtml(p: MapProject): string }
+    ).buildPopupHtml(PROJECT_WITH_COORDS);
+    mapContainer.innerHTML = popupHtml;
+
+    const link = mapContainer.querySelector('a[data-project-id]') as HTMLAnchorElement;
+    const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
+    link.dispatchEvent(clickEvent);
+
+    expect(clickEvent.defaultPrevented).toBe(true);
+    expect(navSpy).toHaveBeenCalledWith(['/projects', 'proj-1']);
   });
 });
