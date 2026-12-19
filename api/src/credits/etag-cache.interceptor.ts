@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { Observable, map } from 'rxjs';
 import { createHash } from 'crypto';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 
 export const CACHE_CONTROL_KEY = 'cache_control';
 export const CacheControl = (policy: string) =>

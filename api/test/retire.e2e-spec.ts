@@ -15,7 +15,7 @@ import { CREDIT_REPOSITORY } from './../src/credits/credit.repository';
 import type { IRetirementRepository } from './../src/retirement/retirement.repository';
 import { RETIREMENT_REPOSITORY } from './../src/retirement/retirement.repository';
 import { JwtAuthGuard } from './../src/auth/jwt-auth.guard';
-import { CreditStatus } from '../../shared';
+import { CreditStatus } from '@shared';
 
 const BUYER = 'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
 const UNKNOWN_CREDIT_ID = 'ab'.repeat(32);

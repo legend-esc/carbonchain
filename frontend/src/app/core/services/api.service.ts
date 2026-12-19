@@ -7,24 +7,14 @@ import {
   Offer,
   VerifierReputation,
   VerifierApplicationEntity,
+  ChallengeResponse,
+  TokenResponse,
+  MeResponse,
 } from '@shared';
 
-// ---------------------------------------------------------------------------
-// Response types mirroring the NestJS controllers
-// ---------------------------------------------------------------------------
-
-export interface ChallengeResponse {
-  transaction: string;
-  network_passphrase: string;
-}
-
-export interface TokenResponse {
-  access_token: string;
-}
-
-export interface MeResponse {
-  account: string;
-}
+// Shared auth/API response types live in shared/index.ts (single source of
+// truth); re-exported here so existing imports from this service keep working.
+export type { ChallengeResponse, TokenResponse, MeResponse };
 
 export interface VerifierInfo {
   address: string;

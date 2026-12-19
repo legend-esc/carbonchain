@@ -7,13 +7,13 @@
   "scripts": {
     "prepare": "husky",
     "test:cov": "npm run test:cov:contracts && npm run test:cov:api && npm run test:cov:frontend",
-    "test:cov:contracts": "cargo tarpaulin --workspace --out Lcov --output-dir coverage",
+    "test:cov:contracts": "cd contracts && (cd credit_registry && cargo llvm-cov --no-report -- --test-threads=1) && cargo llvm-cov --no-report -p carbonchain-retirement -p carbonchain-marketplace -p carbonchain-mrv-oracle -- --test-threads=1 && cargo llvm-cov report --lcov --output-path coverage.lcov --ignore-filename-regex '(test|mock|stub)'",
     "test:cov:api": "npm --prefix api run test:cov",
     "test:cov:frontend": "npm --prefix frontend run test:ci",
     "load-test:marketplace": "k6 run scripts/load-test/k6-marketplace-stress.js",
     "migration:down": "npm --prefix api run migration:down",
     "migration:rollback:verify": "./scripts/test-migration-rollback.sh",
-    "test:chaos:redis": "TOXIPROXY_HOST=${TOXIPROXY_HOST:-localhost} npx jest api/test/chaos/redis-partition.spec.ts --testEnvironment node --forceExit"
+    "test:chaos:redis": "cd api && TOXIPROXY_HOST=${TOXIPROXY_HOST:-localhost} npx jest redis-partition --roots '<rootDir>/../test/chaos' --testEnvironment node --forceExit"
   },
   "devDependencies": {
     "@commitlint/cli": "19.8.1",

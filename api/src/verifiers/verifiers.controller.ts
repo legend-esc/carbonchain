@@ -25,7 +25,7 @@ import {
   VerifierApplicationEntity,
   VerifierApplicationStatus,
 } from './verifier-application.entity';
-import { CreditMetadata, VerifierReputation } from '../../../shared';
+import { CreditMetadata, VerifierReputation } from '@shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../admin/admin.guard';
 import { StellarAddressPipe } from '../common/pipes/stellar-address.pipe';

@@ -16,7 +16,7 @@ import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { MarketplaceService, KeysetPage } from './marketplace.service';
 import { CreateOfferDto } from './dto/create-offer.dto';
 import { QuoteOfferDto, QuoteResult } from './dto/quote-offer.dto';
-import { Offer } from '../../../shared';
+import { Offer } from '@shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { StellarAddressPipe } from '../common/pipes/stellar-address.pipe';
 import { Idempotent } from '../common/idempotency.interceptor';

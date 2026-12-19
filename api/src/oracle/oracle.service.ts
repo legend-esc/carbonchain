@@ -15,7 +15,7 @@ import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { CacheService } from '../common/cache.service';
 import { nativeToScVal, scValToNative } from '@stellar/stellar-sdk';
-import { MrvDataPoint } from '../../../shared';
+import { MrvDataPoint } from '@shared';
 import { Observable, Subject, interval, merge } from 'rxjs';
 import { finalize, map } from 'rxjs/operators';
 import { MrvWebhookDto } from './dto/mrv-webhook.dto';

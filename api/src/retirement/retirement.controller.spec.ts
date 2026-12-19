@@ -13,7 +13,7 @@ import { CertificateService } from './certificate.service';
 import { CertHashReconciler } from './cert-hash-reconciler.service';
 import { CalculatorService } from './calculator.service';
 import { RetireTxService } from './retire-tx.service';
-import { RetirementRecord } from '../../../shared';
+import { RetirementRecord } from '@shared';
 import { StellarAddressPipe } from '../common/pipes/stellar-address.pipe';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../admin/admin.guard';

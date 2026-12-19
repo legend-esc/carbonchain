@@ -21,7 +21,7 @@ paths = [
   '''-spec\.ts$''',
   '''api/README\.md$''',
   '''(\.github/)?workflows/(ci|load-test)\.yml$''',
-  '''secrets/''',
+  '''secrets/.*\.example$''',
 ]
 regexes = [
   '''SCI7YTM2J5ZQOQ4SI5L5ZCXZDTXSMONGDFFHGQCPWAP6CCRBPYRCIATS''',

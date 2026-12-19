@@ -10,7 +10,7 @@ import { VerifiersService } from '../verifiers/verifiers.service';
 import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { RetirementService } from '../retirement/retirement.service';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 import { Keypair } from '@stellar/stellar-sdk';
 import { RETIREMENT_REPOSITORY } from '../retirement/retirement.repository';
 

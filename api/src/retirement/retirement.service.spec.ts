@@ -29,7 +29,7 @@ import {
   CREDIT_REPOSITORY,
 } from '../credits/credit.repository';
 import { CreditEntity } from '../credits/credit.entity';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { ConfigService } from '@nestjs/config';
