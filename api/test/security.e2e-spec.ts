@@ -1,14 +1,10 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import {
-  ForbiddenException,
-  HttpException,
-  INestApplication,
-  HttpStatus,
-} from '@nestjs/common';
+import { HttpException, INestApplication, HttpStatus } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import request from 'supertest';
 import helmet from 'helmet';
 import { AppModule } from '../src/app.module';
+import { buildCorsOptions } from '../src/common/cors.config';
 import {
   ThrottlerGuard,
   ACCOUNT_THROTTLE_KEY,
@@ -21,7 +17,6 @@ import {
  */
 describe('Security Headers (e2e)', () => {
   let app: INestApplication;
-  const allowedOrigins = ['http://localhost:4200'];
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -30,22 +25,7 @@ describe('Security Headers (e2e)', () => {
 
     app = moduleFixture.createNestApplication();
     app.use(helmet());
-    app.enableCors({
-      origin: (
-        origin: string | undefined,
-        callback: (err: Error | null, allow?: boolean) => void,
-      ) => {
-        if (!origin || allowedOrigins.includes(origin)) {
-          callback(null, true);
-        } else {
-          callback(new ForbiddenException('Origin not allowed by CORS policy'));
-        }
-      },
-      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
-      credentials: true,
-      maxAge: 86400,
-    });
+    app.enableCors(buildCorsOptions());
     await app.init();
   });
 

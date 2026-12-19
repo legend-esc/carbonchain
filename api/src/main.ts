@@ -1,4 +1,4 @@
-import { ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import * as crypto from 'crypto';
@@ -6,16 +6,22 @@ import helmet from 'helmet';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import compression = require('compression');
 import { AppModule } from './app.module';
+import { buildCorsOptions } from './common/cors.config';
 import { PinoNestLogger } from './common/pino-nest-logger.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
+    rawBody: true,
     // Disable NestJS built-in logger so all output flows through PinoNestLogger
     logger: false,
   });
   app.useLogger(new PinoNestLogger());
   app.flushLogs();
+
+  // #1515 — run OnModuleDestroy hooks (webhook intervals, DB/Redis pools) on
+  // SIGTERM/SIGINT so in-flight work and connections are torn down gracefully.
+  app.enableShutdownHooks();
 
   // #45 — security headers
   app.use(helmet());
@@ -31,33 +37,7 @@ async function bootstrap() {
   // Non-production environments always keep localhost:4200 whitelisted so
   // local dev works without extra config; production relies solely on
   // CORS_ORIGINS (the deployed frontend domain).
-  const configuredOrigins = (process.env.CORS_ORIGINS ?? '')
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter((origin) => origin.length > 0);
-  const allowedOrigins =
-    process.env.NODE_ENV === 'production'
-      ? configuredOrigins
-      : Array.from(new Set([...configuredOrigins, 'http://localhost:4200']));
-
-  app.enableCors({
-    origin: (
-      origin: string | undefined,
-      callback: (err: Error | null, allow?: boolean) => void,
-    ) => {
-      // Requests without an Origin header (server-to-server, curl) are not
-      // subject to browser CORS enforcement — let them through.
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new ForbiddenException('Origin not allowed by CORS policy'));
-      }
-    },
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: true,
-    maxAge: 86400,
-  });
+  app.enableCors(buildCorsOptions());
 
   // #43 — global input validation
   app.useGlobalPipes(
@@ -68,43 +48,49 @@ async function bootstrap() {
     }),
   );
 
-  // #38 & #1380 — Swagger/OpenAPI docs at /api/docs with dev test-account auth
+  // #38 & #1380 — Swagger/OpenAPI docs at /api/docs with dev test-account auth.
+  // #1516 — disabled in production unless explicitly enabled via ENABLE_SWAGGER.
   const isProduction = process.env.NODE_ENV === 'production';
-  const devTestToken = !isProduction ? buildSwaggerDevJwt() : null;
+  const swaggerEnabled =
+    !isProduction || process.env.ENABLE_SWAGGER === 'true';
 
-  const config = new DocumentBuilder()
-    .setTitle('CarbonChain API')
-    .setDescription(
-      isProduction
-        ? 'Transparent carbon credit registry and marketplace on Stellar'
-        : 'Transparent carbon credit registry and marketplace on Stellar.\n\n' +
-            '**Development Playground**: Click **"Authorize with Test Account"** in the top bar ' +
-            '(or see `docs/guides/API_PLAYGROUND.md`) to pre-authenticate with a testnet JWT ' +
-            'without manually signing a SEP-10 challenge.',
-    )
-    .setVersion('1.0')
-    .addBearerAuth(
-      {
-        type: 'http',
-        scheme: 'bearer',
-        bearerFormat: 'JWT',
-        description: 'SEP-10 JWT access token',
+  if (swaggerEnabled) {
+    const devTestToken = !isProduction ? buildSwaggerDevJwt() : null;
+
+    const config = new DocumentBuilder()
+      .setTitle('CarbonChain API')
+      .setDescription(
+        isProduction
+          ? 'Transparent carbon credit registry and marketplace on Stellar'
+          : 'Transparent carbon credit registry and marketplace on Stellar.\n\n' +
+              '**Development Playground**: Click **"Authorize with Test Account"** in the top bar ' +
+              '(or see `docs/guides/API_PLAYGROUND.md`) to pre-authenticate with a testnet JWT ' +
+              'without manually signing a SEP-10 challenge.',
+      )
+      .setVersion('1.0')
+      .addBearerAuth(
+        {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'JWT',
+          description: 'SEP-10 JWT access token',
+        },
+        'bearer',
+      )
+      .build();
+    const document = SwaggerModule.createDocument(app, config);
+
+    SwaggerModule.setup('api/docs', app, document, {
+      swaggerOptions: {
+        persistAuthorization: true,
+        displayRequestDuration: true,
+        tryItOutEnabled: !isProduction,
       },
-      'bearer',
-    )
-    .build();
-  const document = SwaggerModule.createDocument(app, config);
-
-  SwaggerModule.setup('api/docs', app, document, {
-    swaggerOptions: {
-      persistAuthorization: true,
-      displayRequestDuration: true,
-      tryItOutEnabled: !isProduction,
-    },
-    customJsStr: devTestToken
-      ? buildSwaggerPlaygroundScript(devTestToken)
-      : undefined,
-  });
+      customJsStr: devTestToken
+        ? buildSwaggerPlaygroundScript(devTestToken)
+        : undefined,
+    });
+  }
 
   await app.listen(process.env.PORT ?? 3000);
 }

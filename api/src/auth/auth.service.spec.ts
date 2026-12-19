@@ -55,34 +55,20 @@ function createFakeCache() {
     });
   });
 
-  const getDel = jest.fn(async <T>(key: string): Promise<T | null> => {
-    const value = await get<T>(key);
-    store.delete(key);
-    return value;
+  const scanKeys = jest.fn(async (pattern: string): Promise<string[]> => {
+    const regex = new RegExp(
+      '^' +
+        pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') +
+        '$',
+    );
+    return Array.from(store.keys()).filter((key) => regex.test(key));
   });
-
-  const incrWithExpire = jest.fn(
-    async (key: string, ttlSeconds: number): Promise<number> => {
-      const entry = store.get(key);
-      const now = Math.floor(Date.now() / 1000);
-      const current =
-        entry && !(entry.expiry && now > entry.expiry)
-          ? (entry.value as number)
-          : 0;
-      const next = current + 1;
-      store.set(key, {
-        value: next,
-        expiry: now + ttlSeconds,
-      });
-      return next;
-    },
-  );
 
   const clear = (): void => {
     store.clear();
   };
 
-  return { set, get, del, clear, mget, getDel, incrWithExpire };
+  return { set, get, del, clear, mget, scanKeys };
 }
 
 type FakeCache = ReturnType<typeof createFakeCache>;
@@ -137,6 +123,34 @@ describe('AuthService', () => {
   afterEach(() => {
     jest.clearAllMocks();
     cache.clear();
+  });
+
+  describe('SEP-10 network selection (#1520)', () => {
+    it.each([
+      ['mainnet', Networks.PUBLIC],
+      ['public', Networks.PUBLIC],
+      ['futurenet', Networks.FUTURENET],
+      ['testnet', Networks.TESTNET],
+      ['MAINNET', Networks.PUBLIC],
+      ['PUBLIC', Networks.PUBLIC],
+      ['FUTURENET', Networks.FUTURENET],
+      ['TESTNET', Networks.TESTNET],
+    ])('uses %s network passphrase', async (network, expected) => {
+      mockConfigService.get.mockImplementation((key: string, def?: string) => {
+        if (key === 'STELLAR_NETWORK') return network;
+        if (key === 'HOME_DOMAIN') return 'localhost';
+        return def;
+      });
+      const networkService = new AuthService(
+        mockJwtService as unknown as JwtService,
+        mockConfigService as unknown as ConfigService,
+        mockKeypairService as unknown as StellarKeypairService,
+        cacheService,
+      );
+      await expect(
+        networkService.generateChallenge(VALID_CLIENT.publicKey()),
+      ).resolves.toHaveProperty('network_passphrase', expected);
+    });
   });
 
   // === generateChallenge — SEP-10 §3.1
@@ -410,18 +424,76 @@ describe('AuthService', () => {
     });
   });
 
-  // === Atomic lockout counter — Issue #1522
+  // === Session management — Issue #1173 / #1521
 
-  describe('recordFailedAttempt concurrency', () => {
-    it('atomically increments the counter under concurrent attempts', async () => {
-      const account = 'GATOMIC';
-      await Promise.all(
-        Array.from({ length: 10 }, () => service.recordFailedAttempt(account)),
+  describe('session indexing and listing', () => {
+    it('stores session metadata under an account-scoped key', async () => {
+      const result = await service.issueTokenPair('GACCOUNT', 'family-1');
+      const session = await cache.get<{ account: string; familyId: string }>(
+        'auth:session:GACCOUNT:family-1',
       );
+      expect(session).toMatchObject({
+        account: 'GACCOUNT',
+        familyId: 'family-1',
+      });
+      expect(result.refresh_token).toBeDefined();
+      expect(
+        await cache.get('auth:session:family-1'),
+      ).toBeNull();
+    });
 
-      expect(await cache.get<number>(`auth:failed:${account}`)).toBe(10);
-      expect(await cache.get<boolean>(`auth:lock:${account}`)).toBe(true);
-      expect(cache.incrWithExpire).toHaveBeenCalledTimes(10);
+    it('lists only the requested account sessions using a single mget', async () => {
+      await cache.set('auth:session:GACCOUNT:family-a', {
+        familyId: 'family-a',
+        account: 'GACCOUNT',
+        createdAt: 1,
+        lastUsedAt: 100,
+      });
+      await cache.set('auth:session:GACCOUNT:family-b', {
+        familyId: 'family-b',
+        account: 'GACCOUNT',
+        createdAt: 2,
+        lastUsedAt: 300,
+      });
+      await cache.set('auth:session:GOTHER:family-c', {
+        familyId: 'family-c',
+        account: 'GOTHER',
+        createdAt: 3,
+        lastUsedAt: 400,
+      });
+      cache.get.mockClear();
+      cache.mget.mockClear();
+      cache.scanKeys.mockClear();
+
+      const sessions = await service.getActiveSessions('GACCOUNT');
+
+      expect(sessions.map((s) => s.familyId)).toEqual([
+        'family-b',
+        'family-a',
+      ]);
+      expect(cache.scanKeys).toHaveBeenCalledWith('auth:session:GACCOUNT:*');
+      expect(cache.mget).toHaveBeenCalledTimes(1);
+      expect(cache.mget).toHaveBeenCalledWith([
+        'auth:session:GACCOUNT:family-a',
+        'auth:session:GACCOUNT:family-b',
+      ]);
+      expect(cache.get).not.toHaveBeenCalled();
+    });
+
+    it('returns an empty list when the account has no sessions', async () => {
+      cache.mget.mockClear();
+      const sessions = await service.getActiveSessions('GEMPTY');
+      expect(sessions).toEqual([]);
+      expect(cache.mget).not.toHaveBeenCalled();
+    });
+
+    it('revokes a session at its account-scoped key', async () => {
+      await service.issueTokenPair('GACCOUNT', 'family-1');
+      await service.revokeSession('GACCOUNT', 'family-1');
+      expect(
+        await cache.get('auth:session:GACCOUNT:family-1'),
+      ).toBeNull();
+      expect(await service.getActiveSessions('GACCOUNT')).toEqual([]);
     });
   });
 

@@ -30,6 +30,9 @@ Cargo.lock
 # …but committed for the contracts workspace so CI builds don't re-resolve
 # to incompatible versions of soroban-sdk 26 stack dependencies.
 !contracts/Cargo.lock
+# The marketplace fuzz crate is a standalone Cargo workspace and needs the
+# same deterministic dependency resolution as the contracts workspace.
+!contracts/marketplace/fuzz/Cargo.lock
 
 # Compiled WASM artifacts
 *.wasm

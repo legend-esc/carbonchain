@@ -78,9 +78,14 @@ pub enum DataKey {
     /// Issue #1288: Soulbound Token (SBT) badges - non-transferable proof of retirement
     /// Maps Address -> Vec<BytesN<32>> (retirement IDs for which badges were minted)
     SBTBadges(Address),
-    /// Global index of all retirement IDs across all accounts (issue #1079).
-    /// Stored in instance storage. Used by `list_all_retirements` for admin auditing.
+    /// Legacy unbounded global index retained for one-time migration of data
+    /// written before pagination. New writes use `AllRetirementsPage` and
+    /// `TotalRetirements` instead.
     AllRetirements,
+    /// Persistent page of global retirement IDs (50 entries per page).
+    AllRetirementsPage(u32),
+    /// Total number of entries in the paged global retirement index.
+    TotalRetirements,
 }
 
 /// A single failed retirement entry within a partial-success batch.

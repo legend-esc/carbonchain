@@ -14,6 +14,8 @@ use crate::types::{
 /// Maximum number of credits allowed in a single `batch_retire` call.
 /// Exceeding this limit causes the Soroban instruction budget to be exhausted.
 const MAX_BATCH_SIZE: u32 = 20;
+/// Number of retirement IDs stored in each persistent global-index page.
+const GLOBAL_RETIREMENTS_PAGE_SIZE: u32 = 50;
 /// Maximum Unicode characters in a retirement beneficiary declaration.
 pub const MAX_BENEFICIARY_LENGTH: usize = 128;
 
@@ -36,6 +38,120 @@ fn get_version(env: &Env) -> u32 {
 
 fn set_version(env: &Env, version: u32) {
     env.storage().instance().set(&DataKey::Version, &version);
+    extend_instance_ttl(env);
+}
+
+fn extend_instance_ttl(env: &Env) {
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
+}
+
+fn load_global_retirements_page(env: &Env, page: u32) -> Vec<BytesN<32>> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::AllRetirementsPage(page))
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+fn save_global_retirements_page(env: &Env, page: u32, ids: &Vec<BytesN<32>>) {
+    let key = DataKey::AllRetirementsPage(page);
+    env.storage().persistent().set(&key, ids);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+}
+
+fn save_total_retirements(env: &Env, total: u32) {
+    let key = DataKey::TotalRetirements;
+    env.storage().persistent().set(&key, &total);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+}
+
+/// Move any pre-pagination global index out of instance storage and into the
+/// persistent paged layout. The legacy key is only read during this one-time
+/// migration and is removed immediately afterwards.
+fn migrate_legacy_all_retirements(env: &Env) -> u32 {
+    let mut total: u32 = env
+        .storage()
+        .persistent()
+        .get(&DataKey::TotalRetirements)
+        .unwrap_or(0);
+
+    let legacy: Option<Vec<BytesN<32>>> = env.storage().instance().get(&DataKey::AllRetirements);
+    if let Some(ids) = legacy {
+        let mut index = 0u32;
+        while index < ids.len() {
+            let page_number = total / GLOBAL_RETIREMENTS_PAGE_SIZE;
+            let mut page = load_global_retirements_page(env, page_number);
+            while index < ids.len() && page.len() < GLOBAL_RETIREMENTS_PAGE_SIZE {
+                page.push_back(ids.get(index).unwrap());
+                total += 1;
+                index += 1;
+            }
+            save_global_retirements_page(env, page_number, &page);
+        }
+
+        env.storage().instance().remove(&DataKey::AllRetirements);
+        extend_instance_ttl(env);
+        save_total_retirements(env, total);
+    }
+
+    total
+}
+
+fn append_global_retirements(env: &Env, retirement_ids: &Vec<BytesN<32>>) {
+    if retirement_ids.is_empty() {
+        return;
+    }
+
+    let mut total = migrate_legacy_all_retirements(env);
+    let mut index = 0u32;
+    while index < retirement_ids.len() {
+        let page_number = total / GLOBAL_RETIREMENTS_PAGE_SIZE;
+        let mut page = load_global_retirements_page(env, page_number);
+        while index < retirement_ids.len() && page.len() < GLOBAL_RETIREMENTS_PAGE_SIZE {
+            page.push_back(retirement_ids.get(index).unwrap());
+            total += 1;
+            index += 1;
+        }
+        save_global_retirements_page(env, page_number, &page);
+    }
+
+    save_total_retirements(env, total);
+}
+
+fn list_global_retirements(env: &Env, page: u32, page_size: u32) -> Vec<BytesN<32>> {
+    let page_size = if page_size == 0 || page_size > 50 {
+        50
+    } else {
+        page_size
+    };
+    let total = migrate_legacy_all_retirements(env) as u64;
+    let start = (page as u64).saturating_mul(page_size as u64);
+    let mut out = Vec::new(env);
+    if start >= total {
+        return out;
+    }
+
+    let end = core::cmp::min(start + page_size as u64, total);
+    let mut cursor = start;
+    while cursor < end {
+        let page_number = (cursor / GLOBAL_RETIREMENTS_PAGE_SIZE as u64) as u32;
+        let offset = (cursor % GLOBAL_RETIREMENTS_PAGE_SIZE as u64) as u32;
+        let entries = load_global_retirements_page(env, page_number);
+        let available = entries.len().saturating_sub(offset);
+        let remaining = (end - cursor) as u32;
+        let take = core::cmp::min(available, remaining);
+        if take == 0 {
+            break;
+        }
+        for i in 0..take {
+            out.push_back(entries.get(offset + i).unwrap());
+        }
+        cursor += take as u64;
+    }
+    out
 }
 
 /// Run all pending migration steps in order from the currently stored version
@@ -193,6 +309,7 @@ impl Retirement {
             .instance()
             .set(&DataKey::Registry, &registry_id);
         env.storage().instance().set(&DataKey::Version, &0u32);
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -204,6 +321,7 @@ impl Retirement {
     pub fn pause(env: Env, admin: Address) -> Result<(), RetirementError> {
         Self::require_admin(&env, &admin)?;
         env.storage().instance().set(&DataKey::Paused, &true);
+        extend_instance_ttl(&env);
         Paused { admin }.publish(&env);
         Ok(())
     }
@@ -216,6 +334,7 @@ impl Retirement {
     pub fn unpause(env: Env, admin: Address) -> Result<(), RetirementError> {
         Self::require_admin(&env, &admin)?;
         env.storage().instance().set(&DataKey::Paused, &false);
+        extend_instance_ttl(&env);
         Unpaused { admin }.publish(&env);
         Ok(())
     }
@@ -371,14 +490,10 @@ impl Retirement {
             .persistent()
             .extend_ttl(&acct_key, TTL_THRESHOLD, MIN_TTL);
 
-        // Issue #1079 — append to global AllRetirements index in instance storage
-        let mut all: Vec<BytesN<32>> = env
-            .storage()
-            .instance()
-            .get(&DataKey::AllRetirements)
-            .unwrap_or_else(|| Vec::new(&env));
-        all.push_back(retirement_id.clone());
-        env.storage().instance().set(&DataKey::AllRetirements, &all);
+        // Issue #1079 / #1511 — append to the paged persistent global index.
+        let mut global_ids = Vec::new(&env);
+        global_ids.push_back(retirement_id.clone());
+        append_global_retirements(&env, &global_ids);
 
         RetirementCreated {
             buyer: buyer.clone(),
@@ -548,6 +663,71 @@ impl Retirement {
                 continue;
             }
 
+            // Reject attempts to retire more than the credit holds. Partial
+            // amounts are auto-split below, matching `retire`.
+            if tonne_amount > credit.tonnes {
+                failed.push_back(BatchRetireFailure {
+                    credit_id: credit_id.clone(),
+                    error_code: RetirementError::InvalidTonnes as u32,
+                });
+                continue;
+            }
+
+            let Some(next_total) = total_tonnes.checked_add(tonne_amount) else {
+                failed.push_back(BatchRetireFailure {
+                    credit_id: credit_id.clone(),
+                    error_code: RetirementError::InvalidTonnes as u32,
+                });
+                continue;
+            };
+
+            // Partial batch retirement splits the credit so only the requested
+            // portion is retired and the remainder stays with the buyer.
+            let mut split_performed = false;
+            let effective_credit_id = if tonne_amount < credit.tonnes {
+                let registry_nonce: u64 = match env.try_invoke_contract::<u64, RetirementError>(
+                    &registry_id,
+                    &Symbol::new(&env, "get_nonce"),
+                    (buyer.clone(),).into_val(&env),
+                ) {
+                    Ok(Ok(nonce)) => nonce,
+                    _ => {
+                        failed.push_back(BatchRetireFailure {
+                            credit_id: credit_id.clone(),
+                            error_code: RetirementError::CreditNotActive as u32,
+                        });
+                        continue;
+                    }
+                };
+                let split_result = env
+                    .try_invoke_contract::<(BytesN<32>, BytesN<32>), RetirementError>(
+                        &registry_id,
+                        &Symbol::new(&env, "split_credit"),
+                        (
+                            buyer.clone(),
+                            credit_id.clone(),
+                            tonne_amount,
+                            registry_nonce,
+                        )
+                            .into_val(&env),
+                    );
+                match split_result {
+                    Ok(Ok((child_to_retire, _remaining))) => {
+                        split_performed = true;
+                        child_to_retire
+                    }
+                    _ => {
+                        failed.push_back(BatchRetireFailure {
+                            credit_id: credit_id.clone(),
+                            error_code: RetirementError::CreditNotActive as u32,
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                credit_id.clone()
+            };
+
             // Derive a deterministic retirement ID — embed the buyer nonce and index `i` so that
             // two batches in the same ledger for the same credits+reason produce distinct IDs.
             let mut preimage = credit_id.clone().to_xdr(&env);
@@ -558,7 +738,7 @@ impl Retirement {
             let retirement_id: BytesN<32> = env.crypto().sha256(&preimage).into();
 
             let record = RetirementRecord {
-                credit_id: credit_id.clone(),
+                credit_id: effective_credit_id.clone(),
                 buyer: buyer.clone(),
                 tonnes_retired: tonne_amount,
                 reason: reason.clone(),
@@ -586,10 +766,15 @@ impl Retirement {
             match env.try_invoke_contract::<(), RetirementError>(
                 &registry_id,
                 &Symbol::new(&env, "mark_retired"),
-                (credit_id.clone(),).into_val(&env),
+                (effective_credit_id.clone(),).into_val(&env),
             ) {
                 Ok(Ok(_)) => {}
                 _ => {
+                    // A split cannot be unwound inside a partial-success batch,
+                    // so abort and let the host roll back the whole call.
+                    if split_performed {
+                        return Err(RetirementError::CreditNotActive);
+                    }
                     // Registry rejected the call — roll back the record we just wrote.
                     env.storage()
                         .persistent()
@@ -604,11 +789,11 @@ impl Retirement {
 
             list.push_back(retirement_id.clone());
             succeeded.push_back(retirement_id.clone());
-            total_tonnes += tonne_amount;
+            total_tonnes = next_total;
 
             RetirementCreated {
                 buyer: buyer.clone(),
-                credit_id: credit_id.clone(),
+                credit_id: effective_credit_id,
                 retirement_id: retirement_id.clone(),
                 beneficiary: beneficiary.clone(),
             }
@@ -618,9 +803,11 @@ impl Retirement {
             Retire {
                 buyer: buyer.clone(),
                 credit_id: credit_id.clone(),
-                retirement_id,
+                retirement_id: retirement_id.clone(),
             }
             .publish(&env);
+
+            Self::mint_sbt_badge(&env, &buyer, &retirement_id)?;
         }
 
         // Fail the entire call if nothing succeeded — prevents empty batch results
@@ -633,16 +820,8 @@ impl Retirement {
             .persistent()
             .extend_ttl(&acct_key, TTL_THRESHOLD, MIN_TTL);
 
-        // Issue #1079 — append all succeeded retirement IDs to global AllRetirements index
-        let mut all: Vec<BytesN<32>> = env
-            .storage()
-            .instance()
-            .get(&DataKey::AllRetirements)
-            .unwrap_or_else(|| Vec::new(&env));
-        for ret_id in succeeded.iter() {
-            all.push_back(ret_id);
-        }
-        env.storage().instance().set(&DataKey::AllRetirements, &all);
+        // Issue #1079 / #1511 — append all succeeded IDs to the paged global index.
+        append_global_retirements(&env, &succeeded);
 
         // Retain the existing summary for indexers that already consume it.
         BatchRetired {
@@ -757,6 +936,7 @@ impl Retirement {
         env.storage()
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -777,6 +957,7 @@ impl Retirement {
         new_admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &new_admin);
         env.storage().instance().remove(&DataKey::PendingAdmin);
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -865,24 +1046,7 @@ impl Retirement {
         page_size: u32,
     ) -> Result<Vec<BytesN<32>>, RetirementError> {
         Self::require_admin(&env, &admin)?;
-        let page_size = if page_size == 0 || page_size > 50 {
-            50
-        } else {
-            page_size
-        };
-        let all: Vec<BytesN<32>> = env
-            .storage()
-            .instance()
-            .get(&DataKey::AllRetirements)
-            .unwrap_or_else(|| Vec::new(&env));
-        let start = page * page_size;
-        let mut out: Vec<BytesN<32>> = Vec::new(&env);
-        let mut i = start;
-        while i < start + page_size && i < all.len() {
-            out.push_back(all.get(i).unwrap());
-            i += 1;
-        }
-        Ok(out)
+        Ok(list_global_retirements(&env, page, page_size))
     }
 
     /// Attach an IPFS / off-chain certificate hash to an existing retirement record.
@@ -1066,6 +1230,7 @@ impl Retirement {
 
     fn set_version(env: &Env, version: u32) {
         env.storage().instance().set(&DataKey::Version, &version);
+        extend_instance_ttl(env);
     }
 
     /// Run sequential migrations from the current version up to `target_version`.
@@ -1091,9 +1256,13 @@ impl Retirement {
 }
 
 #[cfg(test)]
+mod gas_benchmarks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use carbonchain_credit_registry::test_helpers::RegistryHelper;
+    use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
     use soroban_sdk::testutils::{Address as _, Events, Ledger};
     use soroban_sdk::{Env, String, TryFromVal};
 
@@ -3012,6 +3181,164 @@ mod tests {
         assert_eq!(all.get(0).unwrap(), ret1);
         assert_eq!(all.get(1).unwrap(), ret2);
     }
+
+    #[test]
+    fn test_list_all_retirements_crosses_persistent_pages() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let (contract_id, registry, _credit_id, retirement_admin, issuer) = setup(&env);
+        let client = RetirementClient::new(&env, &contract_id);
+        let all_ids = retire_n_credits(&env, &client, &registry, &issuer, 60);
+
+        let page0 = client.list_all_retirements(&retirement_admin, &0, &50);
+        assert_eq!(page0.len(), 50);
+        for i in 0..50u32 {
+            assert_eq!(page0.get(i).unwrap(), all_ids.get(i).unwrap());
+        }
+
+        let page1 = client.list_all_retirements(&retirement_admin, &1, &50);
+        assert_eq!(page1.len(), 10);
+        for i in 0..10u32 {
+            assert_eq!(page1.get(i).unwrap(), all_ids.get(50 + i).unwrap());
+        }
+
+        // A request that starts at the end of storage page 0 and ends in page 1.
+        let crossing = client.list_all_retirements(&retirement_admin, &7, &7);
+        assert_eq!(crossing.len(), 7);
+        for i in 0..7u32 {
+            assert_eq!(crossing.get(i).unwrap(), all_ids.get(49 + i).unwrap());
+        }
+
+        assert!(client
+            .list_all_retirements(&retirement_admin, &100, &50)
+            .is_empty());
+
+        env.as_contract(&contract_id, || {
+            let page0_key = DataKey::AllRetirementsPage(0);
+            let page1_key = DataKey::AllRetirementsPage(1);
+            let stored_page0: Vec<BytesN<32>> = env
+                .storage()
+                .persistent()
+                .get(&page0_key)
+                .expect("page 0 should exist in persistent storage");
+            let stored_page1: Vec<BytesN<32>> = env
+                .storage()
+                .persistent()
+                .get(&page1_key)
+                .expect("page 1 should exist in persistent storage");
+
+            assert_eq!(stored_page0.len(), 50);
+            assert_eq!(stored_page1.len(), 10);
+            assert!(!env.storage().instance().has(&DataKey::AllRetirements));
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, u32>(&DataKey::TotalRetirements),
+                Some(60)
+            );
+            assert!(env.storage().persistent().get_ttl(&page0_key) >= TTL_THRESHOLD);
+            assert!(env.storage().persistent().get_ttl(&page1_key) >= TTL_THRESHOLD);
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&DataKey::TotalRetirements)
+                    >= TTL_THRESHOLD
+            );
+        });
+    }
+
+    #[test]
+    fn test_legacy_instance_all_retirements_migrates_to_pages() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let (contract_id, registry, credit_id, retirement_admin, issuer) = setup(&env);
+        let client = RetirementClient::new(&env, &contract_id);
+        let retirement_id = client.retire(
+            &issuer,
+            &credit_id,
+            &1_000_000,
+            &String::from_str(&env, "legacy offset"),
+            &None,
+            &registry.id,
+            &0,
+        );
+
+        env.as_contract(&contract_id, || {
+            let mut legacy = Vec::new(&env);
+            legacy.push_back(retirement_id.clone());
+            env.storage()
+                .instance()
+                .set(&DataKey::AllRetirements, &legacy);
+            env.storage()
+                .persistent()
+                .remove(&DataKey::AllRetirementsPage(0));
+            env.storage()
+                .persistent()
+                .remove(&DataKey::TotalRetirements);
+        });
+
+        let page = client.list_all_retirements(&retirement_admin, &0, &50);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.get(0).unwrap(), retirement_id);
+
+        env.as_contract(&contract_id, || {
+            assert!(!env.storage().instance().has(&DataKey::AllRetirements));
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, u32>(&DataKey::TotalRetirements),
+                Some(1)
+            );
+        });
+    }
+
+    #[test]
+    fn test_instance_storage_mutations_extend_ttl() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let (contract_id, _registry, _credit_id, retirement_admin, _issuer) = setup(&env);
+        let client = RetirementClient::new(&env, &contract_id);
+
+        let initial_ttl = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(initial_ttl >= TTL_THRESHOLD);
+
+        env.ledger().set_sequence_number(3_500_000);
+        let before_pause = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(before_pause < TTL_THRESHOLD);
+        client.pause(&retirement_admin);
+        let after_pause = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(after_pause > before_pause);
+        assert!(after_pause >= TTL_THRESHOLD);
+
+        env.ledger().set_sequence_number(7_000_000);
+        let before_unpause = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(before_unpause < TTL_THRESHOLD);
+        client.unpause(&retirement_admin);
+        let after_unpause = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(after_unpause > before_unpause);
+        assert!(after_unpause >= TTL_THRESHOLD);
+
+        let new_admin = Address::generate(&env);
+        env.ledger().set_sequence_number(10_500_000);
+        let before_propose = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(before_propose < TTL_THRESHOLD);
+        client.propose_admin(&retirement_admin, &new_admin);
+        let after_propose = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(after_propose > before_propose);
+        assert!(after_propose >= TTL_THRESHOLD);
+
+        env.ledger().set_sequence_number(14_000_000);
+        let before_accept = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(before_accept < TTL_THRESHOLD);
+        client.accept_admin(&new_admin);
+        let after_accept = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(after_accept > before_accept);
+        assert!(after_accept >= TTL_THRESHOLD);
+    }
+
     #[test]
     fn test_beneficiary_storage_events_and_character_boundary() {
         extern crate alloc;
@@ -3165,5 +3492,141 @@ mod tests {
         let updated = client.get_retirement(&retirement).unwrap();
         assert_eq!(updated.beneficiary, None);
         assert_eq!(updated.certificate_ipfs_hash, hash);
+    }
+
+    #[test]
+    fn test_batch_retire_rejects_over_tonnage_without_inflating_totals() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (id, registry, credit, _, owner) = setup(&env);
+        let client = RetirementClient::new(&env, &id);
+
+        let over_credit = submit_credit_for_batch(&env, &registry, &owner, &owner, 2025, "over1");
+        let buyer = Address::generate(&env);
+        for credit_id in [credit.clone(), over_credit.clone()] {
+            let nonce = registry.get_nonce(&owner);
+            registry.transfer_credit(&owner, &buyer, &credit_id, nonce);
+        }
+
+        let mut credit_ids: Vec<BytesN<32>> = Vec::new(&env);
+        let mut tonnes: Vec<i128> = Vec::new(&env);
+        credit_ids.push_back(credit.clone());
+        tonnes.push_back(1_000_000);
+        credit_ids.push_back(over_credit.clone());
+        tonnes.push_back(1_000_000_000_000i128);
+
+        let nonce = client.get_nonce(&buyer);
+        let result = client.batch_retire(
+            &buyer,
+            &credit_ids,
+            &tonnes,
+            &String::from_str(&env, "batch offset"),
+            &None,
+            &registry.id,
+            &nonce,
+        );
+
+        assert_eq!(result.succeeded.len(), 1);
+        assert_eq!(result.failed.len(), 1);
+        assert_eq!(result.failed.get(0).unwrap().credit_id, over_credit);
+        assert_eq!(
+            result.failed.get(0).unwrap().error_code,
+            RetirementError::InvalidTonnes as u32
+        );
+        assert_batch_event(&env, &id, &buyer, 1_000_000, 1);
+        assert_eq!(client.get_total_retired_by_account(&buyer), 1_000_000);
+        assert_eq!(client.get_retirements_by_account(&buyer).len(), 1);
+        assert_eq!(
+            registry.get_credit(&over_credit).status,
+            carbonchain_credit_registry::types::CreditStatus::Active
+        );
+    }
+
+    #[test]
+    fn test_batch_retire_mints_sbt_badges_for_succeeded_retirements() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (id, registry, credit, _, owner) = setup(&env);
+        let client = RetirementClient::new(&env, &id);
+        let buyer = Address::generate(&env);
+
+        let second = submit_credit_for_batch(&env, &registry, &owner, &owner, 2025, "sbt1");
+        for credit_id in [credit.clone(), second.clone()] {
+            let nonce = registry.get_nonce(&owner);
+            registry.transfer_credit(&owner, &buyer, &credit_id, nonce);
+        }
+
+        let fake = BytesN::from_array(&env, &[0x5au8; 32]);
+        let result = client.batch_retire(
+            &buyer,
+            &soroban_sdk::vec![&env, credit, second, fake],
+            &soroban_sdk::vec![&env, 1_000_000i128, 1_000_000i128, 1_000_000i128],
+            &String::from_str(&env, "batch offset"),
+            &None,
+            &registry.id,
+            &0,
+        );
+        assert_eq!(result.succeeded.len(), 2);
+        assert_eq!(result.failed.len(), 1);
+
+        let badges: Vec<BytesN<32>> = env.as_contract(&id, || {
+            env.storage()
+                .persistent()
+                .get(&DataKey::SBTBadges(buyer.clone()))
+                .unwrap_or_else(|| Vec::new(&env))
+        });
+        assert_eq!(badges.len(), result.succeeded.len());
+        for retirement_id in result.succeeded.iter() {
+            assert!(badges.contains(&retirement_id));
+        }
+    }
+
+    #[test]
+    fn test_batch_retire_partial_amount_splits_and_retires_only_requested() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (id, registry, credit, _, owner) = setup(&env);
+        let client = RetirementClient::new(&env, &id);
+        let buyer = Address::generate(&env);
+        let nonce = registry.get_nonce(&owner);
+        registry.transfer_credit(&owner, &buyer, &credit, nonce);
+
+        let result = client.batch_retire(
+            &buyer,
+            &soroban_sdk::vec![&env, credit.clone()],
+            &soroban_sdk::vec![&env, 400_000i128],
+            &String::from_str(&env, "batch offset"),
+            &None,
+            &registry.id,
+            &0,
+        );
+        assert_eq!(result.succeeded.len(), 1);
+        assert!(result.failed.is_empty());
+        assert_batch_event(&env, &id, &buyer, 400_000, 1);
+
+        let retirement_id = result.succeeded.get(0).unwrap();
+        let record = client.get_retirement(&retirement_id).unwrap();
+        assert_eq!(record.tonnes_retired, 400_000);
+        assert_ne!(record.credit_id, credit);
+        assert_eq!(client.get_total_retired_by_account(&buyer), 400_000);
+        assert_eq!(
+            registry.get_credit(&record.credit_id).status,
+            carbonchain_credit_registry::types::CreditStatus::Retired
+        );
+
+        let owned = env.invoke_contract::<Vec<BytesN<32>>>(
+            &registry.id,
+            &Symbol::new(&env, "list_credits_by_owner"),
+            (buyer.clone(),).into_val(&env),
+        );
+        assert_eq!(owned.len(), 1);
+        let remainder = owned.get(0).unwrap();
+        assert_ne!(remainder, record.credit_id);
+        let remainder_credit = registry.get_credit(&remainder);
+        assert_eq!(remainder_credit.tonnes, 600_000);
+        assert_eq!(
+            remainder_credit.status,
+            carbonchain_credit_registry::types::CreditStatus::Active
+        );
     }
 }

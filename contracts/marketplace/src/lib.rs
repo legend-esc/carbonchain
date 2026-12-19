@@ -12,6 +12,8 @@ const MIN_TTL: u32 = 6_307_200;
 const TTL_THRESHOLD: u32 = MIN_TTL / 2;
 /// Maximum platform fee: 10 percent.
 pub const MAX_FEE_BPS: u32 = 1_000;
+/// Maximum offer cancellation lockup, expressed in ledgers (~1 year at 5s/ledger).
+pub const MAX_LOCKUP_LEDGERS: u64 = MIN_TTL as u64;
 
 /// Cross-contract type stubs for the credit registry's types.
 /// Must match `carbonchain_credit_registry::types` for invoke_contract deserialization.
@@ -159,11 +161,15 @@ pub enum DataKey {
     SweepCursor,
     /// Marks an expired offer whose escrow return failed; seller can reclaim later.
     ReclaimableEscrow(u64),
+    /// Dedicated storage for Dutch auction listings.
+    Auction(u64),
+    /// Candidate waiting to accept the admin role.
+    PendingAdmin,
 }
 
 /// Stable error codes for the CarbonChain marketplace contract.
 ///
-/// All codes are in the 300–318 range — reserved exclusively for the
+/// All codes are in the 300–324 range — reserved exclusively for the
 /// marketplace. Codes 100–130 belong to `credit_registry`; 200–209 to
 /// `retirement`; 400–409 to `mrv_oracle`.
 ///
@@ -217,6 +223,12 @@ pub enum MarketplaceError {
     BelowMinimumQuantity = 320,
     /// The offer ID does not correspond to any known offer.
     InvalidOfferId = 321,
+    /// Cancellation lockup exceeds the maximum permitted duration.
+    InvalidLockup = 322,
+    /// No admin transfer has been proposed.
+    NoPendingAdmin = 323,
+    /// The supplied upgrade WASM hash is all-zero bytes.
+    InvalidWasmHash = 324,
 }
 
 #[contractevent]
@@ -279,6 +291,47 @@ pub struct ContractUpgraded {
     pub new_version: u32,
 }
 
+#[contractevent]
+#[derive(Clone)]
+pub struct AuctionCreated {
+    pub seller: Address,
+    pub listing_id: u64,
+    pub start_price: i128,
+    pub reserve_price: i128,
+    pub start_time: u64,
+    pub duration_seconds: u64,
+}
+
+#[contractevent]
+#[derive(Clone)]
+pub struct AuctionFilled {
+    pub buyer: Address,
+    pub seller: Address,
+    pub listing_id: u64,
+    pub price: i128,
+    pub fee: i128,
+}
+
+#[contractevent]
+#[derive(Clone)]
+pub struct AdminTransferProposed {
+    pub admin: Address,
+    pub new_admin: Address,
+}
+
+#[contractevent]
+#[derive(Clone)]
+pub struct AdminTransferAccepted {
+    pub old_admin: Address,
+    pub new_admin: Address,
+}
+
+#[contractevent]
+#[derive(Clone)]
+pub struct AdminTransferCancelled {
+    pub admin: Address,
+}
+
 // ── Contract ─────────────────────────────────────────────────────────────────
 
 #[contract]
@@ -296,6 +349,10 @@ fn get_nonce(env: &Env, addr: &Address) -> u64 {
 fn run_migrations(_env: &Env) {
     // No-op for v1 → v2 transition.
     // Add field back-fills or index rebuilds here in future versions.
+}
+
+fn extend_instance_ttl(env: &Env) {
+    env.storage().instance().extend_ttl(TTL_THRESHOLD, MIN_TTL);
 }
 
 /// Nonce window size for replay-protection. Exposed at module level for tests.
@@ -336,6 +393,7 @@ impl Marketplace {
         env.storage()
             .instance()
             .set(&DataKey::AllowedToken, &token_id);
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -347,6 +405,7 @@ impl Marketplace {
     pub fn pause(env: Env, admin: Address) -> Result<(), MarketplaceError> {
         Self::require_admin(&env, &admin)?;
         env.storage().instance().set(&DataKey::Paused, &true);
+        extend_instance_ttl(&env);
         Paused { admin }.publish(&env);
         Ok(())
     }
@@ -359,6 +418,7 @@ impl Marketplace {
     pub fn unpause(env: Env, admin: Address) -> Result<(), MarketplaceError> {
         Self::require_admin(&env, &admin)?;
         env.storage().instance().set(&DataKey::Paused, &false);
+        extend_instance_ttl(&env);
         Unpaused { admin }.publish(&env);
         Ok(())
     }
@@ -369,6 +429,60 @@ impl Marketplace {
             .instance()
             .get(&DataKey::Paused)
             .unwrap_or(false)
+    }
+
+    /// Propose a new admin. The candidate must accept before admin rights move.
+    pub fn propose_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+    ) -> Result<(), MarketplaceError> {
+        Self::require_admin(&env, &admin)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &new_admin);
+        extend_instance_ttl(&env);
+        AdminTransferProposed { admin, new_admin }.publish(&env);
+        Ok(())
+    }
+
+    /// Complete an admin transfer proposed by the current admin.
+    pub fn accept_admin(env: Env, new_admin: Address) -> Result<(), MarketplaceError> {
+        let pending: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(MarketplaceError::NoPendingAdmin)?;
+        if new_admin != pending {
+            return Err(MarketplaceError::Unauthorized);
+        }
+        new_admin.require_auth();
+        let old_admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(MarketplaceError::NotInitialized)?;
+        env.storage().instance().set(&DataKey::Admin, &new_admin);
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        extend_instance_ttl(&env);
+        AdminTransferAccepted {
+            old_admin,
+            new_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Cancel a pending admin transfer. Only the current admin may call this.
+    pub fn cancel_admin_transfer(env: Env, admin: Address) -> Result<(), MarketplaceError> {
+        Self::require_admin(&env, &admin)?;
+        if !env.storage().instance().has(&DataKey::PendingAdmin) {
+            return Err(MarketplaceError::NoPendingAdmin);
+        }
+        env.storage().instance().remove(&DataKey::PendingAdmin);
+        extend_instance_ttl(&env);
+        AdminTransferCancelled { admin }.publish(&env);
+        Ok(())
     }
 
     /// Issue #1283: Batch add/remove allowed tokens for multi-asset escrow
@@ -412,6 +526,7 @@ impl Marketplace {
         env.storage()
             .instance()
             .set(&DataKey::AllowedTokens, &allowed);
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -466,6 +581,7 @@ impl Marketplace {
                 .instance()
                 .set(&DataKey::AllowedTokens, &tokens);
         }
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -494,6 +610,7 @@ impl Marketplace {
                 .instance()
                 .set(&DataKey::AllowedTokens, &tokens);
         }
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -517,6 +634,7 @@ impl Marketplace {
         env.storage()
             .instance()
             .set(&DataKey::FeeRecipient, &fee_recipient);
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -568,6 +686,7 @@ impl Marketplace {
             registry_id,
             expires_at,
             None,
+            None,
             nonce,
         )
     }
@@ -611,6 +730,7 @@ impl Marketplace {
             registry_id,
             expires_at,
             None,
+            None,
             nonce,
         )
     }
@@ -645,6 +765,46 @@ impl Marketplace {
             registry_id,
             expires_at,
             min_purchase_tonnes,
+            None,
+            nonce,
+        )
+    }
+
+    /// Create an XLM or SAC offer with optional minimum order size and cancellation lockup.
+    ///
+    /// `lockup_ledgers` is a duration in ledgers from the current ledger sequence.
+    /// Cancellation is rejected with [`MarketplaceError::OfferLocked`] until that
+    /// ledger has been reached. Durations above [`MAX_LOCKUP_LEDGERS`] are rejected
+    /// with [`MarketplaceError::InvalidLockup`].
+    pub fn create_offer_with_lockup(
+        env: Env,
+        seller: Address,
+        credit_id: BytesN<32>,
+        price_amount: i128,
+        price_asset: AssetType,
+        tonnes: i128,
+        registry_id: Address,
+        expires_at: Option<u64>,
+        min_purchase_tonnes: Option<i128>,
+        lockup_ledgers: Option<u64>,
+        nonce: u64,
+    ) -> Result<u64, MarketplaceError> {
+        if let AssetType::Asset(ref sac) = price_asset {
+            if !Self::is_token_allowed(&env, sac) {
+                return Err(MarketplaceError::InvalidToken);
+            }
+        }
+        Self::create_offer_internal(
+            env,
+            seller,
+            credit_id,
+            price_amount,
+            price_asset,
+            tonnes,
+            registry_id,
+            expires_at,
+            min_purchase_tonnes,
+            lockup_ledgers,
             nonce,
         )
     }
@@ -661,6 +821,7 @@ impl Marketplace {
         registry_id: Address,
         expires_at: Option<u64>,
         min_purchase_tonnes: Option<i128>,
+        lockup_ledgers: Option<u64>,
         nonce: u64,
     ) -> Result<u64, MarketplaceError> {
         if Self::is_paused(&env) {
@@ -681,6 +842,17 @@ impl Marketplace {
                 return Err(MarketplaceError::InvalidTonnes);
             }
         }
+        let lockup_until = match lockup_ledgers {
+            Some(ledgers) if ledgers > MAX_LOCKUP_LEDGERS => {
+                return Err(MarketplaceError::InvalidLockup)
+            }
+            Some(ledgers) => Some(
+                u64::from(env.ledger().sequence())
+                    .checked_add(ledgers)
+                    .ok_or(MarketplaceError::Overflow)?,
+            ),
+            None => None,
+        };
 
         let min_price: i128 = env
             .storage()
@@ -756,7 +928,7 @@ impl Marketplace {
             created_at: env.ledger().timestamp(),
             expires_at,
             min_purchase_tonnes,
-            lockup_until: None,
+            lockup_until,
         };
 
         env.storage()
@@ -1047,9 +1219,50 @@ impl Marketplace {
             .unwrap_or(0u64)
     }
 
+    /// Return aggregate marketplace statistics.
+    pub fn get_marketplace_stats(env: Env) -> MarketplaceStats {
+        let total_offers: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::OfferCount)
+            .unwrap_or(0u64);
+        let active_ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ActiveOffers)
+            .unwrap_or_else(|| Vec::new(&env));
+        let now = env.ledger().timestamp();
+        let mut active_offers: u64 = 0;
+        for offer_id in active_ids.iter() {
+            if let Some(offer) = Self::load_offer(&env, offer_id) {
+                if offer.active && offer.expires_at.is_none_or(|expires_at| now <= expires_at) {
+                    active_offers = active_offers.saturating_add(1);
+                }
+            }
+        }
+        let total_volume_xlm: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalVolumeXLM)
+            .unwrap_or(0i128);
+        let total_volume_tokens: Map<Address, i128> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalVolumeTokens)
+            .unwrap_or_else(|| Map::new(&env));
+        MarketplaceStats {
+            total_offers,
+            active_offers,
+            total_volume_xlm,
+            total_volume_tokens,
+        }
+    }
+
     /// Sweep and cleanup inactive or expired offers from the seller index (`SellerOffers`),
-    /// returning the number of pruned offer IDs. (#882)
+    /// returning the number of pruned offer IDs. Only inactive, unescrowed offers
+    /// are removed; active offers must be closed through the normal lifecycle.
     pub fn cleanup_seller_offers(env: Env, seller: Address) -> u32 {
+        seller.require_auth();
         let key = DataKey::SellerOffers(seller.clone());
         let ids: Vec<u64> = env
             .storage()
@@ -1059,18 +1272,19 @@ impl Marketplace {
 
         let mut cleaned: Vec<u64> = Vec::new(&env);
         let mut pruned: u32 = 0;
-        let now = env.ledger().timestamp();
 
         for id in ids.iter() {
             let offer: Option<Offer> = Self::load_offer(&env, id);
             match offer {
-                Some(o) if o.active => {
-                    let expired = o.expires_at.is_some_and(|e| now > e);
-                    if expired {
-                        pruned += 1;
-                    } else {
-                        cleaned.push_back(id);
-                    }
+                Some(o)
+                    if o.active
+                        || env.storage().persistent().has(&DataKey::EscrowedAmount(id))
+                        || env
+                            .storage()
+                            .persistent()
+                            .has(&DataKey::ReclaimableEscrow(id)) =>
+                {
+                    cleaned.push_back(id);
                 }
                 _ => {
                     pruned += 1;
@@ -1146,6 +1360,7 @@ impl Marketplace {
             &DataKey::SweepCursor,
             &if cursor < ids.len() { cursor } else { 0 },
         );
+        extend_instance_ttl(&env);
         swept
     }
 
@@ -1355,9 +1570,17 @@ impl Marketplace {
         env: Env,
         admin: Address,
         new_min: i128,
+        nonce: u64,
     ) -> Result<(), MarketplaceError> {
         Self::require_admin(&env, &admin)?;
+        if !Self::consume_nonce(&env, &admin, nonce) {
+            return Err(MarketplaceError::InvalidNonce);
+        }
+        if new_min < 0 {
+            return Err(MarketplaceError::InvalidPrice);
+        }
         env.storage().instance().set(&DataKey::MinPrice, &new_min);
+        extend_instance_ttl(&env);
         Ok(())
     }
 
@@ -1539,6 +1762,12 @@ impl Marketplace {
             }
         }
 
+        if let AssetType::Asset(ref sac) = offer.price_asset {
+            if !Self::is_token_allowed(&env, sac) {
+                return Err(MarketplaceError::InvalidToken);
+            }
+        }
+
         let quantity = purchase_tonnes.unwrap_or(offer.tonnes);
         if quantity <= 0 || quantity % 100_000 != 0 || quantity > offer.tonnes {
             return Err(MarketplaceError::InvalidTonnes);
@@ -1597,69 +1826,92 @@ impl Marketplace {
 
         let escrow_account: Address = env.current_contract_address();
 
-        // Split before the credit transfer; any transfer failure rolls back the purchase.
         let fee_bps = Self::get_fee_bps(env.clone());
         if fee_bps > MAX_FEE_BPS {
             return Err(MarketplaceError::InvalidFee);
         }
         // floor(price * bps / 10000), without overflowing on large i128 prices.
-        let fee = (price / 10_000) * i128::from(fee_bps)
-            + (price % 10_000) * i128::from(fee_bps) / 10_000;
-        if fee > 0 {
-            let recipient =
-                Self::get_fee_recipient(env.clone()).ok_or(MarketplaceError::InvalidFee)?;
+        let fee = Self::bps_amount(price, fee_bps).ok_or(MarketplaceError::Overflow)?;
+        let fee_recipient = if fee > 0 {
+            Some(Self::get_fee_recipient(env.clone()).ok_or(MarketplaceError::InvalidFee)?)
+        } else {
+            None
+        };
+
+        let credit: CreditMetadata = env
+            .try_invoke_contract::<CreditMetadata, SorobanError>(
+                &registry_id,
+                &Symbol::new(&env, "get_credit"),
+                (offer.credit_id.clone(),).into_val(&env),
+            )
+            .map_err(|_| MarketplaceError::CreditNotFound)?
+            .map_err(|_| MarketplaceError::CreditNotFound)?;
+        if credit.owner != escrow_account {
+            return Err(MarketplaceError::Unauthorized);
+        }
+        if credit.status != CreditStatus::Active {
+            return Err(MarketplaceError::CreditNotActive);
+        }
+        if credit.tonnes < offer.tonnes {
+            return Err(MarketplaceError::InvalidTonnes);
+        }
+
+        let royalty = match (&credit.developer_address, credit.developer_royalty_bps) {
+            (Some(_), bps) if bps > 0 => {
+                Self::bps_amount(price, bps).ok_or(MarketplaceError::Overflow)?
+            }
+            _ => 0,
+        };
+        let total_deductions = fee.checked_add(royalty).ok_or(MarketplaceError::Overflow)?;
+        if total_deductions > price {
+            return Err(MarketplaceError::InvalidFee);
+        }
+        let seller_proceeds = price - total_deductions;
+
+        if let Some(recipient) = fee_recipient {
             let _: () = env.invoke_contract(
                 &payment_contract,
                 &Symbol::new(&env, "transfer"),
                 (buyer.clone(), recipient, fee).into_val(&env),
             );
         }
+        if royalty > 0 {
+            if let Some(developer) = credit.developer_address.clone() {
+                let _: () = env.invoke_contract(
+                    &payment_contract,
+                    &Symbol::new(&env, "transfer"),
+                    (buyer.clone(), developer, royalty).into_val(&env),
+                );
+            }
+        }
         let _: () = env.invoke_contract(
             &payment_contract,
             &Symbol::new(&env, "transfer"),
-            (buyer.clone(), offer.seller.clone(), price - fee).into_val(&env),
+            (buyer.clone(), offer.seller.clone(), seller_proceeds).into_val(&env),
         );
 
+        // Split before the credit transfer; any transfer failure rolls back the purchase.
         let mut purchased_credit = offer.credit_id.clone();
         let mut unsold_credit: Option<BytesN<32>> = None;
-        {
-            let credit: CreditMetadata = env
-                .try_invoke_contract::<CreditMetadata, SorobanError>(
-                    &registry_id,
-                    &Symbol::new(&env, "get_credit"),
-                    (offer.credit_id.clone(),).into_val(&env),
+        if quantity < credit.tonnes {
+            let split_nonce: u64 = env.invoke_contract(
+                &registry_id,
+                &Symbol::new(&env, "get_nonce"),
+                (escrow_account.clone(),).into_val(&env),
+            );
+            let (sold, unsold): (BytesN<32>, BytesN<32>) = env.invoke_contract(
+                &registry_id,
+                &Symbol::new(&env, "split_credit"),
+                (
+                    escrow_account.clone(),
+                    offer.credit_id.clone(),
+                    quantity,
+                    split_nonce,
                 )
-                .map_err(|_| MarketplaceError::CreditNotFound)?
-                .map_err(|_| MarketplaceError::CreditNotFound)?;
-            if credit.owner != escrow_account {
-                return Err(MarketplaceError::Unauthorized);
-            }
-            if credit.status != CreditStatus::Active {
-                return Err(MarketplaceError::CreditNotActive);
-            }
-            if credit.tonnes < offer.tonnes {
-                return Err(MarketplaceError::InvalidTonnes);
-            }
-            if quantity < credit.tonnes {
-                let split_nonce: u64 = env.invoke_contract(
-                    &registry_id,
-                    &Symbol::new(&env, "get_nonce"),
-                    (escrow_account.clone(),).into_val(&env),
-                );
-                let (sold, unsold): (BytesN<32>, BytesN<32>) = env.invoke_contract(
-                    &registry_id,
-                    &Symbol::new(&env, "split_credit"),
-                    (
-                        escrow_account.clone(),
-                        offer.credit_id.clone(),
-                        quantity,
-                        split_nonce,
-                    )
-                        .into_val(&env),
-                );
-                purchased_credit = sold;
-                unsold_credit = Some(unsold);
-            }
+                    .into_val(&env),
+            );
+            purchased_credit = sold;
+            unsold_credit = Some(unsold);
         }
 
         // ── Step 2 (credit transfer SECOND) ──────────────────────────────────────
@@ -1742,35 +1994,43 @@ impl Marketplace {
             .persistent()
             .extend_ttl(&DataKey::Offer(offer_id), TTL_THRESHOLD, MIN_TTL);
 
-        // All marketplace offers are priced in native XLM (price_xlm in stroops).
-        // Accumulate into TotalVolumeXLM; TotalVolumeTokens tracks SAC-token-based
-        // volume if token_id differs from the native XLM contract in future extensions.
-        let prev_xlm_vol: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::TotalVolumeXLM)
-            .unwrap_or(0i128);
-        let new_xlm_vol = prev_xlm_vol.saturating_add(price);
-        env.storage()
-            .persistent()
-            .set(&DataKey::TotalVolumeXLM, &new_xlm_vol);
-        env.storage()
-            .persistent()
-            .extend_ttl(&DataKey::TotalVolumeXLM, TTL_THRESHOLD, MIN_TTL);
-        // Also record per-token volume so callers can distinguish native XLM vs SAC tokens.
+        // Native offers contribute to XLM volume; SAC-token volumes are tracked
+        // separately under the validated payment contract address.
+        if offer.price_asset == AssetType::Native {
+            let prev_xlm_vol: i128 = env
+                .storage()
+                .persistent()
+                .get(&DataKey::TotalVolumeXLM)
+                .unwrap_or(0i128);
+            let new_xlm_vol = prev_xlm_vol.saturating_add(price);
+            env.storage()
+                .persistent()
+                .set(&DataKey::TotalVolumeXLM, &new_xlm_vol);
+            env.storage()
+                .persistent()
+                .extend_ttl(&DataKey::TotalVolumeXLM, TTL_THRESHOLD, MIN_TTL);
+        }
         let mut token_vol: Map<Address, i128> = env
             .storage()
             .persistent()
             .get(&DataKey::TotalVolumeTokens)
             .unwrap_or_else(|| Map::new(&env));
-        let prev_tok_vol: i128 = token_vol.get(token_id.clone()).unwrap_or(0i128);
-        token_vol.set(token_id, prev_tok_vol.saturating_add(price));
+        let prev_tok_vol: i128 = token_vol.get(payment_contract.clone()).unwrap_or(0i128);
+        token_vol.set(payment_contract, prev_tok_vol.saturating_add(price));
         env.storage()
             .persistent()
             .set(&DataKey::TotalVolumeTokens, &token_vol);
         env.storage()
             .persistent()
             .extend_ttl(&DataKey::TotalVolumeTokens, TTL_THRESHOLD, MIN_TTL);
+
+        OfferFilled {
+            buyer,
+            seller: offer.seller.clone(),
+            offer_id,
+            price_xlm: price,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -1782,7 +2042,13 @@ impl Marketplace {
     /// Because `ActiveOffers` is pruned on every cancel/buy/expiry/cleanup,
     /// this read is O(page_size) not O(total offers). (#694)
     pub fn list_active_offers(env: Env, page: u32, page_size: u32) -> Vec<u64> {
-        let page_size = page_size.min(50) as usize;
+        let page_size = page_size.min(50);
+        if page_size == 0 {
+            return Vec::new(&env);
+        }
+        let Some(start) = page.checked_mul(page_size) else {
+            return Vec::new(&env);
+        };
         let all: Vec<u64> = env
             .storage()
             .persistent()
@@ -1790,27 +2056,23 @@ impl Marketplace {
             .unwrap_or_else(|| Vec::new(&env));
 
         let now = env.ledger().timestamp();
-        let mut filtered: Vec<u64> = Vec::new(&env);
+        let mut skipped = 0u32;
+        let mut result: Vec<u64> = Vec::new(&env);
 
-        // Filter out expired offers
+        // Skip valid entries until the requested page and stop loading once full.
         for id in all.iter() {
+            if result.len() >= page_size {
+                break;
+            }
             if let Some(offer) = Self::load_offer(&env, id) {
-                if offer.active {
-                    let expired = offer.expires_at.is_some_and(|e| now > e);
-                    if !expired {
-                        filtered.push_back(id);
+                if offer.active && offer.expires_at.is_none_or(|e| now <= e) {
+                    if skipped < start {
+                        skipped = skipped.saturating_add(1);
+                    } else {
+                        result.push_back(id);
                     }
                 }
             }
-        }
-
-        let start = (page as usize) * page_size;
-        let mut result: Vec<u64> = Vec::new(&env);
-        for i in start..(start + page_size) {
-            if i >= filtered.len() as usize {
-                break;
-            }
-            result.push_back(filtered.get(i as u32).unwrap());
         }
         result
     }
@@ -1858,17 +2120,26 @@ impl Marketplace {
         page: u32,
         page_size: u32,
     ) -> Vec<u64> {
-        let page_size = page_size.min(50) as usize;
+        let page_size = page_size.min(50);
+        if page_size == 0 {
+            return Vec::new(&env);
+        }
+        let Some(start) = page.checked_mul(page_size) else {
+            return Vec::new(&env);
+        };
         let all_ids: Vec<u64> = env
             .storage()
             .persistent()
             .get(&DataKey::SellerOffers(seller))
             .unwrap_or_else(|| Vec::new(&env));
-        let start = (page as usize) * page_size;
+        let len = all_ids.len();
+        if start >= len {
+            return Vec::new(&env);
+        }
         let mut result = Vec::new(&env);
-        let end = start.saturating_add(page_size).min(all_ids.len() as usize);
+        let end = start.saturating_add(page_size).min(len);
         for i in start..end {
-            result.push_back(all_ids.get(i as u32).unwrap());
+            result.push_back(all_ids.get(i).unwrap());
         }
         result
     }
@@ -1883,33 +2154,52 @@ impl Marketplace {
         page: u32,
         page_size: u32,
     ) -> Vec<u64> {
-        let page_size = page_size.min(50) as usize;
+        let page_size = page_size.min(50);
+        if page_size == 0 {
+            return Vec::new(&env);
+        }
+        let Some(start) = page.checked_mul(page_size) else {
+            return Vec::new(&env);
+        };
         let all_active = Self::get_active_offers_by_seller(env.clone(), seller);
-        let start = (page as usize) * page_size;
+        let len = all_active.len();
+        if start >= len {
+            return Vec::new(&env);
+        }
         let mut result = Vec::new(&env);
-        let end = start
-            .saturating_add(page_size)
-            .min(all_active.len() as usize);
+        let end = start.saturating_add(page_size).min(len);
         for i in start..end {
-            result.push_back(all_active.get(i as u32).unwrap());
+            result.push_back(all_active.get(i).unwrap());
         }
         result
     }
 
     // ── Internal ─────────────────────────────────────────────────────────────
 
-    /// Decode pre-upgrade offer records with an absent minimum as None.
+    /// Decode pre-upgrade offer records with absent optional fields as None.
     /// Soroban's derived struct decoder otherwise requires every map key, even
     /// for Option fields. All offer reads go through this compatibility path.
     fn load_offer(env: &Env, offer_id: u64) -> Option<Offer> {
         let mut fields: Map<Symbol, Val> =
             env.storage().persistent().get(&DataKey::Offer(offer_id))?;
-        let key = Symbol::new(env, "min_purchase_tonnes");
-        if !fields.contains_key(key.clone()) {
-            fields.set(key, Option::<i128>::None.into_val(env));
+        let min_key = Symbol::new(env, "min_purchase_tonnes");
+        if !fields.contains_key(min_key.clone()) {
+            fields.set(min_key, Option::<i128>::None.into_val(env));
+        }
+        let lockup_key = Symbol::new(env, "lockup_until");
+        if !fields.contains_key(lockup_key.clone()) {
+            fields.set(lockup_key, Option::<u64>::None.into_val(env));
         }
         let val: Val = fields.into_val(env);
-        Some(Offer::try_from_val(env, &val).unwrap())
+        Offer::try_from_val(env, &val).ok()
+    }
+
+    /// Floor(amount * bps / 10_000) without overflowing on large i128 amounts.
+    fn bps_amount(amount: i128, bps: u32) -> Option<i128> {
+        let bps = i128::from(bps);
+        let whole = (amount / 10_000).checked_mul(bps)?;
+        let fraction = (amount % 10_000).checked_mul(bps)? / 10_000;
+        whole.checked_add(fraction)
     }
 
     /// Increment `ActiveOffersCount` by one. Called when a new active offer is created.
@@ -2053,8 +2343,293 @@ impl Marketplace {
         tokens.iter().any(|t| &t == token)
     }
 
+    fn load_auction(env: &Env, listing_id: u64) -> Result<DutchAuction, MarketplaceError> {
+        let key = DataKey::Auction(listing_id);
+        let auction: DutchAuction = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(MarketplaceError::InvalidOfferId)?;
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+        Ok(auction)
+    }
+
+    fn auction_price_at(auction: &DutchAuction, now: u64) -> Result<i128, MarketplaceError> {
+        if now <= auction.start_time || auction.start_price <= auction.reserve_price {
+            return Ok(auction.start_price);
+        }
+        let elapsed = now - auction.start_time;
+        if elapsed >= auction.duration_seconds {
+            return Ok(auction.reserve_price);
+        }
+        let price_delta = auction
+            .start_price
+            .checked_sub(auction.reserve_price)
+            .ok_or(MarketplaceError::Overflow)?;
+        let numerator = price_delta
+            .checked_mul(i128::from(elapsed))
+            .ok_or(MarketplaceError::Overflow)?;
+        let decline = numerator / i128::from(auction.duration_seconds);
+        let price = auction
+            .start_price
+            .checked_sub(decline)
+            .ok_or(MarketplaceError::Overflow)?;
+        Ok(price.max(auction.reserve_price))
+    }
+
     pub fn get_nonce(env: Env, address: Address) -> u64 {
         get_nonce(&env, &address)
+    }
+
+    // ── Dutch Auctions ───────────────────────────────────────────────────────
+
+    /// Create a Dutch auction for a credit and escrow the full credit amount.
+    ///
+    /// The price decays linearly from `start_price` to `reserve_price` over
+    /// `duration_seconds` and never falls below `reserve_price`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_auction(
+        env: Env,
+        seller: Address,
+        credit_id: BytesN<32>,
+        start_price: i128,
+        reserve_price: i128,
+        duration_seconds: u64,
+        registry_id: Address,
+        nonce: u64,
+    ) -> Result<u64, MarketplaceError> {
+        if Self::is_paused(&env) {
+            return Err(MarketplaceError::ContractPaused);
+        }
+        seller.require_auth();
+        if !Self::consume_nonce(&env, &seller, nonce) {
+            return Err(MarketplaceError::InvalidNonce);
+        }
+        if start_price <= 0 || reserve_price <= 0 || reserve_price > start_price {
+            return Err(MarketplaceError::InvalidPrice);
+        }
+        if duration_seconds == 0 {
+            return Err(MarketplaceError::InvalidExpiry);
+        }
+
+        Self::validate_registry(&env, &registry_id)?;
+        let credit: CreditMetadata = env
+            .try_invoke_contract::<CreditMetadata, SorobanError>(
+                &registry_id,
+                &Symbol::new(&env, "get_credit"),
+                (credit_id.clone(),).into_val(&env),
+            )
+            .map_err(|_| MarketplaceError::CreditNotFound)?
+            .map_err(|_| MarketplaceError::CreditNotFound)?;
+        if credit.status != CreditStatus::Active {
+            return Err(MarketplaceError::CreditNotActive);
+        }
+        if credit.owner != seller {
+            return Err(MarketplaceError::Unauthorized);
+        }
+        if credit.tonnes <= 0 {
+            return Err(MarketplaceError::InvalidTonnes);
+        }
+
+        let registry_nonce: u64 = env.invoke_contract(
+            &registry_id,
+            &Symbol::new(&env, "get_nonce"),
+            (seller.clone(),).into_val(&env),
+        );
+        let escrow_account = env.current_contract_address();
+        let _: () = env.invoke_contract(
+            &registry_id,
+            &Symbol::new(&env, "transfer_credit"),
+            (
+                seller.clone(),
+                escrow_account,
+                credit_id.clone(),
+                registry_nonce,
+            )
+                .into_val(&env),
+        );
+
+        let listing_id = Self::next_id(&env)?;
+        let start_time = env.ledger().timestamp();
+        let auction = DutchAuction {
+            listing_id,
+            seller: seller.clone(),
+            credit_id,
+            start_price,
+            reserve_price,
+            start_time,
+            duration_seconds,
+            is_exponential: false,
+        };
+        let key = DataKey::Auction(listing_id);
+        env.storage().persistent().set(&key, &auction);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
+
+        AuctionCreated {
+            seller,
+            listing_id,
+            start_price,
+            reserve_price,
+            start_time,
+            duration_seconds,
+        }
+        .publish(&env);
+        Ok(listing_id)
+    }
+
+    /// Return the stored Dutch auction record for `listing_id`.
+    pub fn get_auction(env: Env, listing_id: u64) -> Result<DutchAuction, MarketplaceError> {
+        Self::load_auction(&env, listing_id)
+    }
+
+    /// Return the auction's current linearly decayed price.
+    pub fn get_current_price(env: Env, listing_id: u64) -> Result<i128, MarketplaceError> {
+        let auction = Self::load_auction(&env, listing_id)?;
+        Self::auction_price_at(&auction, env.ledger().timestamp())
+    }
+
+    /// Buy an active Dutch auction at its current decayed price.
+    ///
+    /// Payment is taken in the marketplace's trusted payment token. The protocol
+    /// fee is split out before paying the seller, and the auction record is
+    /// closed before external payment and credit transfers run.
+    pub fn buy_auction(
+        env: Env,
+        buyer: Address,
+        listing_id: u64,
+    ) -> Result<i128, MarketplaceError> {
+        if Self::is_paused(&env) {
+            return Err(MarketplaceError::ContractPaused);
+        }
+        buyer.require_auth();
+
+        let registry_id: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::TrustedRegistry)
+            .ok_or(MarketplaceError::NotInitialized)?;
+        let payment_contract: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::AllowedToken)
+            .ok_or(MarketplaceError::NotInitialized)?;
+        let auction = Self::load_auction(&env, listing_id)?;
+        let price = Self::auction_price_at(&auction, env.ledger().timestamp())?;
+        if price <= 0 {
+            return Err(MarketplaceError::Overflow);
+        }
+
+        let escrow_account = env.current_contract_address();
+        let credit: CreditMetadata = env
+            .try_invoke_contract::<CreditMetadata, SorobanError>(
+                &registry_id,
+                &Symbol::new(&env, "get_credit"),
+                (auction.credit_id.clone(),).into_val(&env),
+            )
+            .map_err(|_| MarketplaceError::CreditNotFound)?
+            .map_err(|_| MarketplaceError::CreditNotFound)?;
+        if credit.owner != escrow_account {
+            return Err(MarketplaceError::Unauthorized);
+        }
+        if credit.status != CreditStatus::Active {
+            return Err(MarketplaceError::CreditNotActive);
+        }
+
+        let buyer_balance: i128 = env.invoke_contract(
+            &payment_contract,
+            &Symbol::new(&env, "balance"),
+            (buyer.clone(),).into_val(&env),
+        );
+        if buyer_balance < price {
+            return Err(MarketplaceError::InsufficientFunds);
+        }
+
+        let fee_bps = Self::get_fee_bps(env.clone());
+        if fee_bps > MAX_FEE_BPS {
+            return Err(MarketplaceError::InvalidFee);
+        }
+        let fee = (price / 10_000) * i128::from(fee_bps)
+            + (price % 10_000) * i128::from(fee_bps) / 10_000;
+        let fee_recipient = if fee > 0 {
+            Some(Self::get_fee_recipient(env.clone()).ok_or(MarketplaceError::InvalidFee)?)
+        } else {
+            None
+        };
+
+        // Close the auction before any external token call to block reentrancy.
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Auction(listing_id));
+
+        if let Some(recipient) = fee_recipient {
+            let _: () = env.invoke_contract(
+                &payment_contract,
+                &Symbol::new(&env, "transfer"),
+                (buyer.clone(), recipient, fee).into_val(&env),
+            );
+        }
+        let _: () = env.invoke_contract(
+            &payment_contract,
+            &Symbol::new(&env, "transfer"),
+            (buyer.clone(), auction.seller.clone(), price - fee).into_val(&env),
+        );
+
+        let registry_nonce: u64 = env.invoke_contract(
+            &registry_id,
+            &Symbol::new(&env, "get_nonce"),
+            (escrow_account.clone(),).into_val(&env),
+        );
+        let _: () = env.invoke_contract(
+            &registry_id,
+            &Symbol::new(&env, "transfer_credit"),
+            (
+                escrow_account,
+                buyer.clone(),
+                auction.credit_id.clone(),
+                registry_nonce,
+            )
+                .into_val(&env),
+        );
+
+        let prev_volume: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalVolumeXLM)
+            .unwrap_or(0i128);
+        env.storage()
+            .persistent()
+            .set(&DataKey::TotalVolumeXLM, &prev_volume.saturating_add(price));
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::TotalVolumeXLM, TTL_THRESHOLD, MIN_TTL);
+
+        let mut token_volume: Map<Address, i128> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalVolumeTokens)
+            .unwrap_or_else(|| Map::new(&env));
+        let prev_token_volume = token_volume.get(payment_contract.clone()).unwrap_or(0i128);
+        token_volume.set(payment_contract, prev_token_volume.saturating_add(price));
+        env.storage()
+            .persistent()
+            .set(&DataKey::TotalVolumeTokens, &token_volume);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::TotalVolumeTokens, TTL_THRESHOLD, MIN_TTL);
+
+        AuctionFilled {
+            buyer,
+            seller: auction.seller,
+            listing_id,
+            price,
+            fee,
+        }
+        .publish(&env);
+        Ok(price)
     }
 
     // ── Contract Upgrade ─────────────────────────────────────────────────────
@@ -2072,25 +2647,7 @@ impl Marketplace {
     /// - [`MarketplaceError::NotInitialized`] — contract has not been initialised.
     /// - [`MarketplaceError::Unauthorized`] — caller is not the admin.
     /// - [`MarketplaceError::InvalidNonce`] — `nonce` does not match the current admin nonce.
-    /// Buy at Dutch auction with decreasing price over time
-    pub fn buy_auction(
-        env: Env,
-        buyer: Address,
-        listing_id: u64,
-    ) -> Result<i128, MarketplaceError> {
-        buyer.require_auth();
-        let key = DataKey::Offer(listing_id);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_THRESHOLD, MIN_TTL);
-        let _auction: DutchAuction = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .ok_or(MarketplaceError::InvalidOfferId)?;
-        Ok(0i128)
-    }
-
+    /// - [`MarketplaceError::InvalidWasmHash`] — `new_wasm_hash` is all-zero bytes.
     pub fn upgrade(
         env: Env,
         admin: Address,
@@ -2100,6 +2657,9 @@ impl Marketplace {
         Self::require_admin(&env, &admin)?;
         if !Self::consume_nonce(&env, &admin, nonce) {
             return Err(MarketplaceError::InvalidNonce);
+        }
+        if new_wasm_hash == BytesN::from_array(&env, &[0u8; 32]) {
+            return Err(MarketplaceError::InvalidWasmHash);
         }
         // Run migrations BEFORE swapping WASM so the new code sees migrated state.
         run_migrations(&env);
@@ -2113,6 +2673,7 @@ impl Marketplace {
         env.storage()
             .instance()
             .set(&DataKey::Version, &new_version);
+        extend_instance_ttl(&env);
         // Swap WASM
         env.deployer().update_current_contract_wasm(new_wasm_hash);
         ContractUpgraded { admin, new_version }.publish(&env);
@@ -2121,12 +2682,16 @@ impl Marketplace {
 }
 
 #[cfg(test)]
+mod gas_benchmarks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use carbonchain_credit_registry::test_helpers::RegistryHelper;
     use soroban_sdk::events::Event as _;
+    use soroban_sdk::testutils::storage::Instance as _;
     use soroban_sdk::testutils::{Address as _, Events, Ledger};
-    use soroban_sdk::{BytesN, Env, String};
+    use soroban_sdk::{vec, BytesN, Env, String};
 
     fn active_offer_count(env: &Env, client: &MarketplaceClient) -> u64 {
         env.as_contract(&client.address, || {
@@ -2135,6 +2700,15 @@ mod tests {
                 .get(&DataKey::ActiveOffersCount)
                 .unwrap_or(0)
         })
+    }
+
+    fn instance_ttl(env: &Env, contract: &Address) -> u32 {
+        env.as_contract(contract, || env.storage().instance().get_ttl())
+    }
+
+    fn advance_past_ttl_threshold(env: &Env) {
+        env.ledger()
+            .set_sequence_number(env.ledger().sequence() + TTL_THRESHOLD + 1);
     }
 
     fn setup_with_registry(
@@ -2518,7 +3092,7 @@ mod tests {
     }
 
     #[test]
-    fn test_legacy_offer_without_minimum_remains_readable_and_buyable() {
+    fn test_legacy_offer_without_optional_fields_remains_readable_and_buyable() {
         let env = Env::default();
         env.mock_all_auths();
         let (client, seller, _, registry, credit_id, token) = setup_with_token(&env);
@@ -2537,13 +3111,74 @@ mod tests {
             let mut fields: Map<Symbol, Val> =
                 env.storage().persistent().get(&DataKey::Offer(id)).unwrap();
             fields.remove(Symbol::new(&env, "min_purchase_tonnes"));
+            fields.remove(Symbol::new(&env, "lockup_until"));
             env.storage().persistent().set(&DataKey::Offer(id), &fields);
         });
-        assert_eq!(client.get_offer(&id).min_purchase_tonnes, None);
+        let offer = client.get_offer(&id);
+        assert_eq!(offer.min_purchase_tonnes, None);
+        assert_eq!(offer.lockup_until, None);
         assert!(client.list_active_offers(&0, &25).contains(id));
         client.buy_offer(&buyer, &id, &registry.id, &token.address, &0);
         assert_eq!(registry.get_credit(&credit_id).owner, buyer);
         assert!(!client.get_offer(&id).active);
+    }
+
+    #[test]
+    fn test_lockup_blocks_cancellation_until_expired() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_sequence_number(100);
+        let (client, seller, _, registry, credit_id) = setup_with_registry(&env);
+        let lockup_ledgers = 50u64;
+        let offer_id = client.create_offer_with_lockup(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &AssetType::Native,
+            &500_000,
+            &registry.id,
+            &None,
+            &None,
+            &Some(lockup_ledgers),
+            &client.get_nonce(&seller),
+        );
+        assert_eq!(client.get_offer(&offer_id).lockup_until, Some(150));
+
+        let nonce = client.get_nonce(&seller);
+        assert_eq!(
+            client.try_cancel_offer(&seller, &offer_id, &registry.id, &nonce),
+            Err(Ok(MarketplaceError::OfferLocked))
+        );
+        assert_eq!(client.get_nonce(&seller), nonce);
+        assert!(client.get_offer(&offer_id).active);
+
+        env.ledger().set_sequence_number(150);
+        client.cancel_offer(&seller, &offer_id, &registry.id, &nonce);
+        assert!(!client.get_offer(&offer_id).active);
+    }
+
+    #[test]
+    fn test_create_offer_with_lockup_rejects_above_upper_bound() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _, registry, credit_id) = setup_with_registry(&env);
+        let nonce = client.get_nonce(&seller);
+        let result = client.try_create_offer_with_lockup(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &AssetType::Native,
+            &500_000,
+            &registry.id,
+            &None,
+            &None,
+            &Some(MAX_LOCKUP_LEDGERS + 1),
+            &nonce,
+        );
+        assert_eq!(result, Err(Ok(MarketplaceError::InvalidLockup)));
+        assert_eq!(client.get_nonce(&seller), nonce);
+        assert_eq!(registry.get_credit(&credit_id).owner, seller);
+        assert_eq!(client.offer_count(), 0);
     }
 
     #[test]
@@ -3472,6 +4107,69 @@ mod tests {
         assert_eq!(result.len(), 0);
     }
 
+    #[test]
+    fn test_list_active_offers_pagination_boundaries() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, registry, credit_id) = setup_with_registry(&env);
+        let registry_client =
+            carbonchain_credit_registry::CreditRegistryClient::new(&env, &registry.id);
+
+        let split_nonce = registry_client.get_nonce(&seller);
+        let (credit_1, remaining) =
+            registry_client.split_credit(&seller, &credit_id, &300_000, &split_nonce);
+        let split_nonce = registry_client.get_nonce(&seller);
+        let (credit_2, credit_3) =
+            registry_client.split_credit(&seller, &remaining, &400_000, &split_nonce);
+
+        let credits = [credit_1, credit_2, credit_3];
+        let mut offer_ids = [0u64; 3];
+        for (index, credit) in credits.iter().enumerate() {
+            let nonce = client.get_nonce(&seller);
+            offer_ids[index] = client.create_offer(
+                &seller,
+                credit,
+                &10_000_000,
+                &100_000,
+                &registry.id,
+                &None,
+                &nonce,
+            );
+        }
+
+        let first_page = client.list_active_offers(&0, &2);
+        assert_eq!(first_page.len(), 2);
+        assert_eq!(first_page.get(0).unwrap(), offer_ids[0]);
+        assert_eq!(first_page.get(1).unwrap(), offer_ids[1]);
+
+        let second_page = client.list_active_offers(&1, &2);
+        assert_eq!(second_page.len(), 1);
+        assert_eq!(second_page.get(0).unwrap(), offer_ids[2]);
+
+        let second_page_single = client.list_active_offers(&1, &1);
+        assert_eq!(second_page_single.len(), 1);
+        assert_eq!(second_page_single.get(0).unwrap(), offer_ids[1]);
+
+        assert!(client.list_active_offers(&3, &1).is_empty());
+    }
+
+    #[test]
+    fn test_pagination_overflow_and_zero_page_size() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, _registry, _credit_id) = setup_with_registry(&env);
+
+        for (page, page_size) in [(u32::MAX, 1), (u32::MAX, 0), (u32::MAX, u32::MAX), (0, 0)] {
+            assert!(client.list_active_offers(&page, &page_size).is_empty());
+            assert!(client
+                .list_offers_by_seller_paginated(&seller, &page, &page_size)
+                .is_empty());
+            assert!(client
+                .list_active_offers_by_seller(&seller, &page, &page_size)
+                .is_empty());
+        }
+    }
+
     // ── Issue #497: get_active_offers / get_active_offers_paginated tests ────
 
     #[test]
@@ -3650,6 +4348,23 @@ mod tests {
         (client, seller, mp_admin, registry, credit_id, token)
     }
 
+    #[allow(dead_code)]
+    fn set_credit_royalty(
+        env: &Env,
+        registry: &RegistryHelper,
+        credit_id: &BytesN<32>,
+        developer: Address,
+        bps: u32,
+    ) {
+        env.as_contract(&registry.id, || {
+            let mut credit =
+                carbonchain_credit_registry::storage::get_credit(env, credit_id).unwrap();
+            credit.developer_address = Some(developer);
+            credit.developer_royalty_bps = bps;
+            carbonchain_credit_registry::storage::set_credit(env, credit_id, &credit);
+        });
+    }
+
     #[test]
     fn test_buy_offer_insufficient_funds_returns_error() {
         let env = Env::default();
@@ -3748,6 +4463,89 @@ mod tests {
         // Token should have moved: buyer -price, seller +price
         assert_eq!(token.balance(&buyer), 0);
         assert_eq!(token.balance(&seller), price);
+    }
+
+    #[test]
+    fn test_offer_filled_event_emitted_on_full_fill() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _, registry, credit_id, token) = setup_with_token(&env);
+        let buyer = Address::generate(&env);
+        let price = 10_000_000i128;
+        token.set_balance(&buyer, &price);
+        let offer_id = client.create_offer(
+            &seller,
+            &credit_id,
+            &price,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+
+        client.buy_offer(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &client.get_nonce(&buyer),
+        );
+
+        let expected = OfferFilled {
+            buyer,
+            seller,
+            offer_id,
+            price_xlm: price,
+        };
+        let events = env.events().all();
+        assert!(events
+            .events()
+            .contains(&expected.to_xdr(&env, &client.address)));
+        assert!(!client.get_offer(&offer_id).active);
+    }
+
+    #[test]
+    fn test_offer_filled_event_emitted_on_partial_fill() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _, registry, credit_id, token) = setup_with_token(&env);
+        let buyer = Address::generate(&env);
+        let price = 10_000_000i128;
+        token.set_balance(&buyer, &price);
+        let offer_id = client.create_offer_with_minimum(
+            &seller,
+            &credit_id,
+            &price,
+            &AssetType::Native,
+            &1_000_000,
+            &registry.id,
+            &None,
+            &Some(100_000),
+            &client.get_nonce(&seller),
+        );
+
+        client.buy_offer_quantity(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &400_000,
+            &client.get_nonce(&buyer),
+        );
+
+        let expected = OfferFilled {
+            buyer,
+            seller,
+            offer_id,
+            price_xlm: 4_000_000,
+        };
+        let events = env.events().all();
+        assert!(events
+            .events()
+            .contains(&expected.to_xdr(&env, &client.address)));
+        let remaining = client.get_offer(&offer_id);
+        assert!(remaining.active);
+        assert_eq!(remaining.tonnes, 600_000);
     }
 
     #[test]
@@ -3897,9 +4695,9 @@ mod tests {
 
     #[test]
     fn test_error_codes_in_300_range() {
-        // Verify every variant is within the documented 300-313 band so that
-        // codes never collide with credit_registry (100-130), retirement
-        // (200-209), or mrv_oracle (400-409).
+        // Verify every variant is within the documented 300-399 band so that
+        // codes never collide with credit_registry (100-136), retirement
+        // (200-210), or mrv_oracle (400-409).
         assert_eq!(MarketplaceError::OfferNotFound as u32, 300);
         assert_eq!(MarketplaceError::Unauthorized as u32, 301);
         assert_eq!(MarketplaceError::InvalidPrice as u32, 302);
@@ -3914,9 +4712,18 @@ mod tests {
         assert_eq!(MarketplaceError::AlreadyInitialized as u32, 311);
         assert_eq!(MarketplaceError::InsufficientFunds as u32, 312);
         assert_eq!(MarketplaceError::EscrowFailed as u32, 313);
+        assert_eq!(MarketplaceError::CreditNotFound as u32, 314);
+        assert_eq!(MarketplaceError::InvalidRegistry as u32, 315);
+        assert_eq!(MarketplaceError::InvalidToken as u32, 316);
+        assert_eq!(MarketplaceError::InvalidExpiry as u32, 317);
+        assert_eq!(MarketplaceError::InvalidFee as u32, 318);
+        assert_eq!(MarketplaceError::OfferLocked as u32, 319);
+        assert_eq!(MarketplaceError::BelowMinimumQuantity as u32, 320);
+        assert_eq!(MarketplaceError::InvalidOfferId as u32, 321);
+        assert_eq!(MarketplaceError::InvalidLockup as u32, 322);
 
         // Ensure all codes fall within the expected band (300–399).
-        let all_codes: [u32; 14] = [
+        let all_codes: [u32; 23] = [
             MarketplaceError::OfferNotFound as u32,
             MarketplaceError::Unauthorized as u32,
             MarketplaceError::InvalidPrice as u32,
@@ -3931,6 +4738,15 @@ mod tests {
             MarketplaceError::AlreadyInitialized as u32,
             MarketplaceError::InsufficientFunds as u32,
             MarketplaceError::EscrowFailed as u32,
+            MarketplaceError::CreditNotFound as u32,
+            MarketplaceError::InvalidRegistry as u32,
+            MarketplaceError::InvalidToken as u32,
+            MarketplaceError::InvalidExpiry as u32,
+            MarketplaceError::InvalidFee as u32,
+            MarketplaceError::OfferLocked as u32,
+            MarketplaceError::BelowMinimumQuantity as u32,
+            MarketplaceError::InvalidOfferId as u32,
+            MarketplaceError::InvalidLockup as u32,
         ];
         for code in all_codes {
             assert!(
@@ -4716,9 +5532,9 @@ mod tests {
         assert_eq!(client.get_offers_by_seller(&seller).len(), 0);
     }
 
-    /// Expired offers (past expires_at) are pruned by cleanup_seller_offers.
+    /// Expired offers that are still active and escrowed are preserved.
     #[test]
-    fn test_cleanup_seller_offers_prunes_expired() {
+    fn test_cleanup_seller_offers_keeps_expired_active_escrow() {
         let env = Env::default();
         env.mock_all_auths();
         let (client, seller, _admin, registry, credit_id) = setup_with_registry(&env);
@@ -4726,7 +5542,7 @@ mod tests {
         let expires_at = now + 100;
 
         let nonce = client.get_nonce(&seller);
-        let _offer_id = client.create_offer(
+        let offer_id = client.create_offer(
             &seller,
             &credit_id,
             &10_000_000,
@@ -4739,16 +5555,19 @@ mod tests {
         // Advance past expiry
         env.ledger().set_timestamp(expires_at + 1);
 
-        // Offer is still technically "active" in storage but has expired —
-        // cleanup_seller_offers must prune it
+        // The offer is still active in storage and its escrow has not been
+        // returned, so cleanup must not remove it from the seller index.
         let pruned = client.cleanup_seller_offers(&seller);
-        assert_eq!(pruned, 1);
+        assert_eq!(pruned, 0);
 
-        // The seller index should now be empty
-        assert_eq!(client.get_offers_by_seller(&seller).len(), 0);
-
-        // cleanup_seller_offers only compacts the index — it does not mutate
-        // the offer record itself.
+        assert_eq!(client.get_offers_by_seller(&seller).len(), 1);
+        assert_eq!(client.get_offers_by_seller(&seller).get(0), Some(offer_id));
+        env.as_contract(&client.address, || {
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::EscrowedAmount(offer_id)));
+        });
     }
 
     /// Non-existent seller returns 0 pruned entries.
@@ -4760,6 +5579,16 @@ mod tests {
         let nobody = Address::generate(&env);
         let pruned = client.cleanup_seller_offers(&nobody);
         assert_eq!(pruned, 0);
+    }
+
+    #[test]
+    fn test_cleanup_seller_offers_requires_seller_auth() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, _registry, _credit_id) = setup_with_registry(&env);
+
+        env.mock_auths(&[]);
+        assert!(client.try_cleanup_seller_offers(&seller).is_err());
     }
     #[test]
     fn test_fee_configuration_authentication_and_replay() {
@@ -4865,5 +5694,277 @@ mod tests {
             assert_eq!(registry.get_credit(&credit_id).owner, buyer);
             assert!(!client.get_offer(&offer_id).active);
         }
+    }
+
+    #[test]
+    fn test_buy_offer_rejects_delisted_sac_token() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, admin, registry, credit_id, token) = setup_with_token(&env);
+
+        client.add_allowed_token(&admin, &token.address, &client.get_nonce(&admin));
+        let offer_id = client.create_offer_with_asset(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &AssetType::Asset(token.address.clone()),
+            &500_000,
+            &registry.id,
+            &None,
+            &client.get_nonce(&seller),
+        );
+        client.remove_allowed_token(&admin, &token.address, &client.get_nonce(&admin));
+
+        let buyer = Address::generate(&env);
+        token.set_balance(&buyer, &10_000_000);
+        let result = client.try_buy_offer(
+            &buyer,
+            &offer_id,
+            &registry.id,
+            &token.address,
+            &client.get_nonce(&buyer),
+        );
+
+        assert_eq!(result, Err(Ok(MarketplaceError::InvalidToken)));
+        assert!(client.get_offer(&offer_id).active);
+        assert_eq!(token.balance(&buyer), 10_000_000);
+        assert_eq!(registry.get_credit(&credit_id).owner, client.address);
+    }
+
+    #[test]
+    fn test_auction_escrow_linear_decay_and_reserve_floor() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, registry, credit_id, _token) = setup_with_token(&env);
+        let start_time = env.ledger().timestamp();
+        let listing_id = client.create_auction(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &2_000_000,
+            &1_000,
+            &registry.id,
+            &client.get_nonce(&seller),
+        );
+
+        assert_eq!(client.get_current_price(&listing_id), 10_000_000);
+        assert_eq!(registry.get_credit(&credit_id).owner, client.address);
+        env.as_contract(&client.address, || {
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::Auction(listing_id)));
+            assert!(!env.storage().persistent().has(&DataKey::Offer(listing_id)));
+            let auction: DutchAuction = env
+                .storage()
+                .persistent()
+                .get(&DataKey::Auction(listing_id))
+                .unwrap();
+            assert_eq!(auction.start_time, start_time);
+            assert!(!auction.is_exponential);
+        });
+
+        env.ledger().set_timestamp(start_time + 500);
+        assert_eq!(client.get_current_price(&listing_id), 6_000_000);
+        env.ledger().set_timestamp(start_time + 1_000);
+        assert_eq!(client.get_current_price(&listing_id), 2_000_000);
+        env.ledger().set_timestamp(start_time + 2_000);
+        assert_eq!(client.get_current_price(&listing_id), 2_000_000);
+    }
+
+    #[test]
+    fn test_buy_auction_settles_decayed_price_fee_and_credit() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, admin, registry, credit_id, token) = setup_with_token(&env);
+        let treasury = Address::generate(&env);
+        client.update_fee(&admin, &500, &treasury, &client.get_nonce(&admin));
+        let start_time = env.ledger().timestamp();
+        let listing_id = client.create_auction(
+            &seller,
+            &credit_id,
+            &10_000_000,
+            &2_000_000,
+            &1_000,
+            &registry.id,
+            &client.get_nonce(&seller),
+        );
+
+        env.ledger().set_timestamp(start_time + 500);
+        let buyer = Address::generate(&env);
+        token.set_balance(&buyer, &6_000_000);
+        let price = client.buy_auction(&buyer, &listing_id);
+
+        assert_eq!(price, 6_000_000);
+        assert_eq!(token.balance(&buyer), 0);
+        assert_eq!(token.balance(&seller), 5_700_000);
+        assert_eq!(token.balance(&treasury), 300_000);
+        assert_eq!(token.transfers(), 2);
+        assert_eq!(registry.get_credit(&credit_id).owner, buyer);
+        assert_eq!(
+            client.try_get_current_price(&listing_id),
+            Err(Ok(MarketplaceError::InvalidOfferId))
+        );
+    }
+
+    #[test]
+    fn test_create_auction_rejects_invalid_schedule() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, seller, _admin, registry, credit_id, _token) = setup_with_token(&env);
+        let nonce = client.get_nonce(&seller);
+
+        assert_eq!(
+            client.try_create_auction(&seller, &credit_id, &0, &1, &100, &registry.id, &nonce),
+            Err(Ok(MarketplaceError::InvalidPrice))
+        );
+        assert_eq!(
+            client.try_create_auction(&seller, &credit_id, &10, &20, &100, &registry.id, &nonce),
+            Err(Ok(MarketplaceError::InvalidPrice))
+        );
+        assert_eq!(
+            client.try_create_auction(&seller, &credit_id, &10, &5, &0, &registry.id, &nonce),
+            Err(Ok(MarketplaceError::InvalidExpiry))
+        );
+    }
+
+    #[test]
+    fn test_admin_transfer_requires_proposal_and_acceptance() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, _seller, admin, _registry, _credit_id) = setup_with_registry(&env);
+        let candidate = Address::generate(&env);
+        let stranger = Address::generate(&env);
+
+        assert_eq!(
+            client.try_propose_admin(&stranger, &candidate),
+            Err(Ok(MarketplaceError::Unauthorized))
+        );
+        client.propose_admin(&admin, &candidate);
+        assert_eq!(
+            client.try_accept_admin(&stranger),
+            Err(Ok(MarketplaceError::Unauthorized))
+        );
+
+        env.mock_auths(&[]);
+        assert!(client.try_accept_admin(&candidate).is_err());
+        env.mock_all_auths();
+
+        client.accept_admin(&candidate);
+        assert_eq!(
+            client.try_pause(&admin),
+            Err(Ok(MarketplaceError::Unauthorized))
+        );
+        client.pause(&candidate);
+        assert_eq!(
+            client.try_accept_admin(&candidate),
+            Err(Ok(MarketplaceError::NoPendingAdmin))
+        );
+
+        client.propose_admin(&candidate, &stranger);
+        assert_eq!(
+            client.try_cancel_admin_transfer(&admin),
+            Err(Ok(MarketplaceError::Unauthorized))
+        );
+        client.cancel_admin_transfer(&candidate);
+        assert_eq!(
+            client.try_accept_admin(&stranger),
+            Err(Ok(MarketplaceError::NoPendingAdmin))
+        );
+    }
+
+    #[test]
+    fn test_upgrade_rejects_zero_hash() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, _seller, admin, _registry, _credit_id) = setup_with_registry(&env);
+        let zero_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let nonce = client.get_nonce(&admin);
+
+        assert_eq!(
+            client.try_upgrade(&admin, &zero_hash, &nonce),
+            Err(Ok(MarketplaceError::InvalidWasmHash))
+        );
+        assert_eq!(client.get_nonce(&admin), nonce);
+    }
+
+    #[test]
+    fn test_update_min_price_rejects_negative_and_requires_nonce() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, _seller, admin, _registry, _credit_id, _token) = setup_with_token(&env);
+        let nonce = client.get_nonce(&admin);
+
+        assert_eq!(
+            client.try_update_min_price(&admin, &-1, &nonce),
+            Err(Ok(MarketplaceError::InvalidPrice))
+        );
+        assert_eq!(client.get_nonce(&admin), nonce);
+
+        client.update_min_price(&admin, &1_000_000, &nonce);
+        assert_eq!(client.get_min_price(), 1_000_000);
+        assert_eq!(client.get_nonce(&admin), nonce + 1);
+        assert_eq!(
+            client.try_update_min_price(&admin, &2_000_000, &nonce),
+            Err(Ok(MarketplaceError::InvalidNonce))
+        );
+    }
+
+    #[test]
+    fn test_instance_writers_extend_ttl() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, _seller, admin, _registry, _credit_id, token) = setup_with_token(&env);
+        let fee_recipient = Address::generate(&env);
+        let caller = Address::generate(&env);
+
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        assert!(instance_ttl(&env, &client.address) < TTL_THRESHOLD);
+        client.pause(&admin);
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.unpause(&admin);
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.update_fee(&admin, &100, &fee_recipient, &client.get_nonce(&admin));
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.update_min_price(&admin, &1_000_000, &client.get_nonce(&admin));
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.add_allowed_token(&admin, &token.address, &client.get_nonce(&admin));
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.remove_allowed_token(&admin, &token.address, &client.get_nonce(&admin));
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.batch_set_allowed_tokens(
+            &admin,
+            &vec![&env, token.address.clone()],
+            &true,
+            &client.get_nonce(&admin),
+        );
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.sweep_expired_offers(&caller, &1);
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        let candidate = Address::generate(&env);
+        client.propose_admin(&admin, &candidate);
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
+
+        advance_past_ttl_threshold(&env);
+        client.cancel_admin_transfer(&admin);
+        assert_eq!(instance_ttl(&env, &client.address), MIN_TTL);
     }
 }

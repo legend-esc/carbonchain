@@ -2,9 +2,9 @@ use soroban_sdk::contracterror;
 
 /// Stable error codes for the CarbonChain credit registry contract.
 ///
-/// All error codes (100–126) are defined here in the credit registry.
-/// The retirement contract (errors 200–209) and marketplace contract
-/// (errors 300–309) define their own separate error enums.
+/// All error codes (100–136) are defined here in the credit registry.
+/// The retirement contract (errors 200–210) and marketplace contract
+/// (errors 300–322) define their own separate error enums.
 ///
 /// Codes are intentionally stable — do not renumber existing variants.
 #[contracterror]
@@ -63,4 +63,8 @@ pub enum CarbonChainError {
     InvalidInput = 133,
     /// Returned when a credit's vintage year exceeds the configured maximum calendar-year age.
     VintageExpired = 134,
+    /// Returned when a migration would move storage back to an older schema version.
+    DowngradeNotAllowed = 135,
+    /// Returned when no migration step exists for the requested target version.
+    UnknownMigrationVersion = 136,
 }
