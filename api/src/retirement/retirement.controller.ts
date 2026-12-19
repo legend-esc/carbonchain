@@ -26,6 +26,7 @@ import { BatchRetireDto } from './dto/batch-retire.dto';
 import { BatchRetireBuildDto } from './dto/batch-retire-build.dto';
 import { RetirementRecord } from '../../../shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AdminGuard } from '../admin/admin.guard';
 import { ThrottlerGuard, Throttle } from '../common/throttler.guard';
 import { PageResult } from '../credits/credit.repository';
 import { CertificateService } from './certificate.service';
@@ -164,8 +165,7 @@ export class RetirementController {
   @ApiResponse({ status: 404, description: 'Certificate not found' })
   @UseGuards(JwtAuthGuard)
   @Throttle({ limit: 10, ttl: 60_000 })
-  @Get(':id/certificate')
-  @Get('certificates/:id/download')
+  @Get([':id/certificate', 'certificates/:id/download'])
   @Header('Content-Type', 'application/pdf')
   async downloadCertificate(
     @Param('id') certificateId: string,
@@ -275,13 +275,14 @@ export class RetirementController {
   })
   @ApiResponse({ status: 200, description: 'Reconciliation result' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  @UseGuards(JwtAuthGuard)
+  @ApiResponse({ status: 403, description: 'Forbidden - admin access required' })
+  @ApiResponse({ status: 404, description: 'Retirement not found' })
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @Post('certificates/:id/reconcile')
   async reconcileCertHash(
     @Param('id') retirementId: string,
   ): Promise<{ triggered: boolean; retirementId: string }> {
-    // Run the full reconciler scan — it will pick up this record if pending
-    await this.certHashReconciler.reconcile(1);
+    await this.certHashReconciler.reconcileOne(retirementId);
     return { triggered: true, retirementId };
   }
 }
