@@ -11,7 +11,11 @@
 # the workflow's cleanup step removes it via the exported container name.
 #
 # Usage:
-#   ./scripts/verify-backup-restore.sh
+#   ./scripts/verify-backup-restore.sh [--cleanup]
+#
+# Flags:
+#   --cleanup           Remove the throwaway container and /tmp/restore-* files
+#                       on exit (recommended for standalone local runs)
 #
 # Required env vars:
 #   BACKUP_S3_BUCKET    — S3 bucket holding pg_dump backups
@@ -19,6 +23,24 @@
 #   SLACK_WEBHOOK_URL   — optional; Slack webhook for failure alerts
 
 set -euo pipefail
+
+CLEANUP=false
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --cleanup)
+      CLEANUP=true
+      shift
+      ;;
+    -h|--help)
+      sed -n '2,20p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
 
 S3_BUCKET="${BACKUP_S3_BUCKET:?BACKUP_S3_BUCKET is required}"
 S3_PREFIX="${BACKUP_S3_PREFIX:-postgres-backups}"
@@ -42,13 +64,18 @@ fail() {
   exit 1
 }
 
-# Cleanup only removes the temp workdir; the container is left running so the
-# workflow's subsequent steps can connect.  The workflow's "Cleanup restore
-# container" step removes the container unconditionally via `docker rm -f`.
-cleanup_workdir() {
+# Cleanup removes the temp workdir; when --cleanup is passed, it also removes
+# the throwaway container and /tmp/restore-* files on exit. Otherwise, the
+# container is left running so the workflow's subsequent steps can connect.
+cleanup_on_exit() {
   rm -rf "$WORKDIR"
+  if [[ "$CLEANUP" == "true" ]]; then
+    log "Cleaning up throwaway container and /tmp/restore-* files (--cleanup)"
+    docker rm -f "$RESTORE_CONTAINER_NAME" >/dev/null 2>&1 || true
+    rm -f "$CONNECTION_ENV_FILE" "$COUNTS_FILE"
+  fi
 }
-trap cleanup_workdir EXIT
+trap cleanup_on_exit EXIT
 
 notify_slack() {
   local status="$1" message="$2"

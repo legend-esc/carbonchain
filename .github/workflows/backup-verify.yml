@@ -1,0 +1,85 @@
+name: Backup Restore Verification
+
+on:
+  schedule:
+    # Weekly on Sunday at 03:00 UTC
+    - cron: "0 3 * * 0"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  verify-backup-restore:
+    name: Verify Backup Restore & Migrations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION || 'us-east-1' }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: "npm"
+          cache-dependency-path: api/package-lock.json
+
+      - name: Install API dependencies
+        run: cd api && npm ci --legacy-peer-deps
+
+      - name: Restore and verify latest backup
+        env:
+          BACKUP_S3_BUCKET: ${{ secrets.BACKUP_S3_BUCKET }}
+          BACKUP_S3_PREFIX: ${{ secrets.BACKUP_S3_PREFIX || 'postgres-backups' }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          chmod +x scripts/verify-backup-restore.sh
+          ./scripts/verify-backup-restore.sh
+
+      - name: Run pending migrations against restored database
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source /tmp/restore-connection.env
+          cd api && DATABASE_URL="$DATABASE_RESTORE_URL" npm run migration:run
+
+      - name: Verify post-migration row counts
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source /tmp/restore-connection.env
+          # shellcheck source=/dev/null
+          source /tmp/restore-counts.txt
+
+          check_table() {
+            local table="$1"
+            local pre_count="$2"
+            local post_count
+            post_count=$(docker exec "$RESTORE_CONTAINER_NAME" psql \
+              -U "$RESTORE_DB_USER" -d "$RESTORE_DB_NAME" -tAc \
+              "SELECT count(*) FROM ${table};")
+            echo "  ${table}: pre-migration=${pre_count}, post-migration=${post_count}"
+            if [[ "$post_count" -lt "$pre_count" ]]; then
+              echo "::error::Row count dropped for ${table}: ${post_count} < ${pre_count}"
+              exit 1
+            fi
+          }
+
+          check_table credits "$POST_CREDITS"
+          check_table projects "$POST_PROJECTS"
+          check_table verifiers "$POST_VERIFIERS"
+          check_table retirement_records "$POST_RETIREMENT_RECORDS"
+          echo "Post-migration row count verification passed."
+
+      - name: Cleanup restore container
+        if: always()
+        run: |
+          docker rm -f carbonchain-backup-verify >/dev/null 2>&1 || true
+          rm -f /tmp/restore-connection.env /tmp/restore-counts.txt
