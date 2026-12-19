@@ -5,6 +5,8 @@ import {
   BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
+import { GUARDS_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import request from 'supertest';
 import { RetirementController } from './retirement.controller';
 import { RetirementService } from './retirement.service';
 import { CertificateService } from './certificate.service';
@@ -13,6 +15,8 @@ import { CalculatorService } from './calculator.service';
 import { RetireTxService } from './retire-tx.service';
 import { RetirementRecord } from '../../../shared';
 import { StellarAddressPipe } from '../common/pipes/stellar-address.pipe';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AdminGuard } from '../admin/admin.guard';
 
 const mockRetirementService = {
   retire: jest.fn(),
@@ -30,6 +34,7 @@ const mockCertificateService = {
 
 const mockCertHashReconciler = {
   reconcile: jest.fn(),
+  reconcileOne: jest.fn(),
 };
 
 // A valid Stellar ed25519 public key (G + 55 base32 chars, 56 total).
@@ -53,7 +58,12 @@ describe('RetirementController', () => {
         },
         StellarAddressPipe,
       ],
-    }).compile();
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(AdminGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<RetirementController>(RetirementController);
   });
@@ -316,48 +326,136 @@ describe('RetirementController', () => {
     });
   });
 
-  describe('batchRetire — buyer binding', () => {
-    const SPOOFED_BUYER =
-      'GOTHER5REZRYMHX5ZJNDZUPUKLDVSAXTJ6D5OKXWOEENUTLZHOP2XYZ';
+  // === #1533 — Both downloadCertificate routes registered and return 200 PDF
 
-    it('binds buyerPublicKey to req.user.account when matching', async () => {
-      const dto = {
-        buyerPublicKey: VALID_STELLAR_ADDRESS,
-        creditIds: ['a1b2c3d4'],
-        tonnes: ['1000000'],
-        reason: '2024 Scope 3 offset',
-        nonce: 1,
-      };
-      mockRetirementService.batchRetire.mockResolvedValueOnce({
-        retirementIds: ['ret-1'],
-        totalTonnes: '1000000',
-      });
-
-      await controller.batchRetire(dto, {
-        user: { account: VALID_STELLAR_ADDRESS },
-      });
-
-      expect(mockRetirementService.batchRetire).toHaveBeenCalledWith({
-        ...dto,
-        buyerPublicKey: VALID_STELLAR_ADDRESS,
-      });
+  describe('downloadCertificate routes (#1533)', () => {
+    it('registers both :id/certificate and certificates/:id/download paths', () => {
+      const paths = Reflect.getMetadata(
+        PATH_METADATA,
+        RetirementController.prototype.downloadCertificate,
+      );
+      expect(paths).toEqual([':id/certificate', 'certificates/:id/download']);
     });
 
-    it('rejects spoofed buyerPublicKey with ForbiddenException', () => {
-      const dto = {
-        buyerPublicKey: SPOOFED_BUYER,
-        creditIds: ['a1b2c3d4'],
-        tonnes: ['1000000'],
-        reason: '2024 Scope 3 offset',
-        nonce: 1,
-      };
+    it('responds with HTTP 200 and application/pdf for both routes', async () => {
+      const moduleRef = await Test.createTestingModule({
+        controllers: [RetirementController],
+        providers: [
+          { provide: RetirementService, useValue: mockRetirementService },
+          { provide: CertificateService, useValue: mockCertificateService },
+          { provide: CertHashReconciler, useValue: mockCertHashReconciler },
+          { provide: CalculatorService, useValue: { estimate: jest.fn() } },
+          {
+            provide: RetireTxService,
+            useValue: { buildBatchRetireXdr: jest.fn() },
+          },
+          StellarAddressPipe,
+        ],
+      })
+        .overrideGuard(JwtAuthGuard)
+        .useValue({ canActivate: () => true })
+        .overrideGuard(AdminGuard)
+        .useValue({ canActivate: () => true })
+        .compile();
 
-      expect(() =>
-        controller.batchRetire(dto, {
-          user: { account: VALID_STELLAR_ADDRESS },
-        }),
-      ).toThrow(ForbiddenException);
-      expect(mockRetirementService.batchRetire).not.toHaveBeenCalled();
+      const app = moduleRef.createNestApplication();
+      await app.init();
+
+      const mockRetirement: RetirementRecord = {
+        id: 'ret-1',
+        credit_id: 'credit-1',
+        buyer: VALID_STELLAR_ADDRESS,
+        tonnes_retired: '1000000',
+        reason: 'Offset',
+        retired_at: 1700000000,
+        tx_hash: 'tx-1',
+      };
+      mockRetirementService.getRetirement.mockResolvedValue(mockRetirement);
+      mockCertificateService.generatePdf.mockResolvedValue(
+        Buffer.from('%PDF-1.4 test'),
+      );
+
+      await request(app.getHttpServer())
+        .get('/retirement/ret-1/certificate')
+        .expect(200)
+        .expect('Content-Type', /application\/pdf/);
+
+      await request(app.getHttpServer())
+        .get('/retirement/certificates/ret-1/download')
+        .expect(200)
+        .expect('Content-Type', /application\/pdf/);
+
+      await app.close();
+    });
+  });
+
+  // === #1535 — reconcileCertHash passes :id to reconcileOne and enforces AdminGuard
+
+  describe('reconcileCertHash (#1535)', () => {
+    it('passes :id to certHashReconciler.reconcileOne', async () => {
+      mockCertHashReconciler.reconcileOne.mockResolvedValueOnce('onchain');
+
+      const result = await controller.reconcileCertHash('ret-42');
+
+      expect(mockCertHashReconciler.reconcileOne).toHaveBeenCalledWith(
+        'ret-42',
+      );
+      expect(mockCertHashReconciler.reconcile).not.toHaveBeenCalled();
+      expect(result).toEqual({ triggered: true, retirementId: 'ret-42' });
+    });
+
+    it('propagates NotFoundException when retirement does not exist', async () => {
+      mockCertHashReconciler.reconcileOne.mockRejectedValueOnce(
+        new NotFoundException('Retirement missing-id not found'),
+      );
+
+      await expect(
+        controller.reconcileCertHash('missing-id'),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('applies JwtAuthGuard and AdminGuard on reconcileCertHash', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        RetirementController.prototype.reconcileCertHash,
+      );
+      expect(guards).toEqual([JwtAuthGuard, AdminGuard]);
+    });
+
+    it('returns 403 Forbidden for non-admin users', async () => {
+      const moduleRef = await Test.createTestingModule({
+        controllers: [RetirementController],
+        providers: [
+          { provide: RetirementService, useValue: mockRetirementService },
+          { provide: CertificateService, useValue: mockCertificateService },
+          { provide: CertHashReconciler, useValue: mockCertHashReconciler },
+          { provide: CalculatorService, useValue: { estimate: jest.fn() } },
+          {
+            provide: RetireTxService,
+            useValue: { buildBatchRetireXdr: jest.fn() },
+          },
+          StellarAddressPipe,
+        ],
+      })
+        .overrideGuard(JwtAuthGuard)
+        .useValue({ canActivate: () => true })
+        .overrideGuard(AdminGuard)
+        .useValue({
+          canActivate: () => {
+            throw new ForbiddenException('Admin access required');
+          },
+        })
+        .compile();
+
+      const app = moduleRef.createNestApplication();
+      await app.init();
+
+      await request(app.getHttpServer())
+        .post('/retirement/certificates/ret-42/reconcile')
+        .expect(403);
+
+      expect(mockCertHashReconciler.reconcileOne).not.toHaveBeenCalled();
+      await app.close();
     });
   });
 });

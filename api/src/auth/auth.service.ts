@@ -30,8 +30,14 @@ const REFRESH_FAMILY_PREFIX = 'auth:refresh:family:';
 const REFRESH_TOKEN_PREFIX = 'auth:refresh:token:';
 /** Issue #1290 — Consumed token marker: `auth:consumed:<tokenId>` → true (marks token as used) */
 const CONSUMED_TOKEN_PREFIX = 'auth:consumed:';
-/** Issue #1173 — Session metadata: `auth:session:<familyId>` → SessionRecord */
+/**
+ * Issue #1173 — Session metadata.
+ * Issue #1521 — indexed per account: `auth:session:<account>:<familyId>`
+ * → SessionRecord, so listing sessions never scans other users' keys.
+ */
 const SESSION_PREFIX = 'auth:session:';
+const sessionKeyFor = (account: string, familyId: string): string =>
+  `${SESSION_PREFIX}${account}:${familyId}`;
 /** Issue #1174 — Failed auth attempt counter: `auth:failed:<account>` → number */
 const FAILED_ATTEMPTS_PREFIX = 'auth:failed:';
 /** Issue #1174 — Account lock marker: `auth:lock:<account>` → true */
@@ -259,7 +265,9 @@ export class AuthService {
       nonce = String(nonceValue);
     }
     const nonceKey = `sep10:nonce:${nonce}`;
-    const nonceData = await this.cache.get<{ account: string }>(nonceKey);
+    // Issue #1522 — consume the nonce atomically so concurrent submissions of
+    // the same signed challenge can only succeed once.
+    const nonceData = await this.cache.getDel<{ account: string }>(nonceKey);
     if (!nonceData) {
       // Issue #1174 — replayed/unknown nonce counts as a failed attempt.
       await this.recordFailedAttemptFor(clientAccount);
@@ -277,9 +285,6 @@ export class AuthService {
         'Challenge nonce was issued for a different account',
       );
     }
-
-    // Atomically delete nonce so it cannot be reused.
-    await this.cache.del(nonceKey);
 
     // Issue #1174 — successful verification resets the failure counter.
     await this.resetFailedAttempts(clientAccount);
@@ -332,7 +337,7 @@ export class AuthService {
 
     // Issue #1173 — persist session metadata for the family. On rotation,
     // preserve createdAt and refresh lastUsedAt; on first issue, set both.
-    const sessionKey = `${SESSION_PREFIX}${resolvedFamilyId}`;
+    const sessionKey = sessionKeyFor(account, resolvedFamilyId);
     const now = Date.now();
     const existing = await this.cache.get<SessionRecord>(sessionKey);
     const session: SessionRecord = {
@@ -413,7 +418,7 @@ export class AuthService {
     await this.cache.del(tokenKey);
 
     // Issue #1173 — bump lastUsedAt on the session record before rotating.
-    const sessionKey = `${SESSION_PREFIX}${familyId}`;
+    const sessionKey = sessionKeyFor(account, familyId);
     const existingSession = await this.cache.get<SessionRecord>(sessionKey);
     if (existingSession) {
       const updated: SessionRecord = {
@@ -477,18 +482,18 @@ export class AuthService {
    * Results are sorted by `lastUsedAt` descending (most recent first).
    */
   async getActiveSessions(account: string): Promise<SessionRecord[]> {
-    const keys = await this.cache.scanKeys(`${SESSION_PREFIX}*`);
+    // Issue #1521 — only scan this account's key namespace, then fetch all
+    // matching records in a single MGET instead of N sequential GETs.
+    const keys = await this.cache.scanKeys(`${SESSION_PREFIX}${account}:*`);
     if (!keys || keys.length === 0) {
       return [];
     }
 
-    const sessions: SessionRecord[] = [];
-    for (const key of keys) {
-      const record = await this.cache.get<SessionRecord>(key);
-      if (record && record.account === account) {
-        sessions.push(record);
-      }
-    }
+    const records = await this.cache.mget<SessionRecord>(keys);
+    const sessions = records.filter(
+      (record): record is SessionRecord =>
+        record !== null && record.account === account,
+    );
 
     return sessions.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
   }
@@ -499,7 +504,7 @@ export class AuthService {
    * a different account.
    */
   async revokeSession(account: string, familyId: string): Promise<void> {
-    const sessionKey = `${SESSION_PREFIX}${familyId}`;
+    const sessionKey = sessionKeyFor(account, familyId);
     const session = await this.cache.get<SessionRecord>(sessionKey);
 
     if (!session) {
@@ -555,9 +560,12 @@ export class AuthService {
       return;
     }
     const failedKey = `${FAILED_ATTEMPTS_PREFIX}${account}`;
-    const current = (await this.cache.get<number>(failedKey)) ?? 0;
-    const next = current + 1;
-    await this.cache.set(failedKey, next, this.lockoutDurationSeconds);
+    // Issue #1522 — atomic increment prevents lost updates under concurrent
+    // brute-force attempts.
+    const next = await this.cache.incrWithExpire(
+      failedKey,
+      this.lockoutDurationSeconds,
+    );
 
     if (next >= this.lockoutThreshold) {
       await this.cache.set(
