@@ -5,6 +5,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ProjectsService } from './projects.service';
 import { ProjectsController } from './projects.controller';
 import { OpenSearchService } from './opensearch.service';
+import { AuthModule } from '../auth/auth.module';
 import {
   InMemoryProjectRepository,
   PROJECT_REPOSITORY,
@@ -16,6 +17,7 @@ import {
     ScheduleModule.forRoot(),
     // Required for @InjectDataSource() in OpenSearchService SQL fallback.
     TypeOrmModule.forFeature([]),
+    AuthModule,
   ],
   controllers: [ProjectsController],
   providers: [

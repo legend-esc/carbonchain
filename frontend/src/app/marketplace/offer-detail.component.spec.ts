@@ -8,6 +8,7 @@ import { ComponentRef } from '@angular/core';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { AuthService } from '../core/services/auth.service';
 import { ApiService } from '../core/services/api.service';
+import { CurrencyStateService, CURRENCY_STORAGE_KEY } from '../shared/services/currency-state.service';
 
 const mockOffer: Offer = {
   id: '42',
@@ -105,5 +106,20 @@ describe('OfferDetailComponent', () => {
 
   it('formats XLM correctly', () => {
     expect(component.formatTonnes('50000000')).toBe('50 t');
+  });
+
+  it('dynamically reformats offer price when currency changes', () => {
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
+    const currencyState = TestBed.inject(CurrencyStateService);
+    currencyState.setCurrency('XLM');
+    fixture.detectChanges();
+
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('XLM');
+
+    currencyState.setCurrency('USD');
+    fixture.detectChanges();
+
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('$');
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
   });
 });

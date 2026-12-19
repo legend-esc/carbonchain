@@ -421,3 +421,71 @@ describe('InMemoryCreditRepository.findByFilter', () => {
     expect(cache.delPattern).toHaveBeenCalledWith('credits:repo:filter:*');
   });
 });
+
+describe('InMemoryCreditRepository.findByFilterCursor', () => {
+  let repo: InMemoryCreditRepository;
+
+  beforeEach(() => {
+    repo = new InMemoryCreditRepository(makeNullCache());
+  });
+
+  it('returns next_cursor: null when total === safeLimit (single exact page)', async () => {
+    for (let i = 1; i <= 3; i++) {
+      await repo.save(
+        makeCredit(`c${i}`, 'P1', CreditStatus.Active, {
+          issuedAt: 1700000000 + i,
+        }),
+      );
+    }
+
+    const page1 = await repo.findByFilterCursor({}, undefined, 3);
+    expect(page1.data).toHaveLength(3);
+    expect(page1.next_cursor).toBeNull();
+  });
+
+  it('returns next_cursor: null on the final page when total is an exact multiple of safeLimit', async () => {
+    for (let i = 1; i <= 6; i++) {
+      await repo.save(
+        makeCredit(`c${i}`, 'P1', CreditStatus.Active, {
+          issuedAt: 1700000000 + i,
+        }),
+      );
+    }
+
+    const page1 = await repo.findByFilterCursor({}, undefined, 3);
+    expect(page1.data.map((c) => c.id)).toEqual(['c1', 'c2', 'c3']);
+    expect(page1.next_cursor).not.toBeNull();
+
+    const page2 = await repo.findByFilterCursor(
+      {},
+      page1.next_cursor ?? undefined,
+      3,
+    );
+    expect(page2.data.map((c) => c.id)).toEqual(['c4', 'c5', 'c6']);
+    expect(page2.next_cursor).toBeNull();
+  });
+
+  it('traverses multiple pages when total is not a multiple of safeLimit', async () => {
+    for (let i = 1; i <= 5; i++) {
+      await repo.save(
+        makeCredit(`c${i}`, 'P1', CreditStatus.Active, {
+          issuedAt: 1700000000 + i,
+        }),
+      );
+    }
+
+    const collected: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+
+    do {
+      const res = await repo.findByFilterCursor({}, cursor, 2);
+      collected.push(...res.data.map((c) => c.id));
+      cursor = res.next_cursor ?? undefined;
+      pages++;
+    } while (cursor);
+
+    expect(pages).toBe(3);
+    expect(collected).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
+  });
+});

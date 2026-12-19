@@ -25,11 +25,11 @@ import {
 } from '@nestjs/swagger';
 import {
   OracleService,
-  MrvWebhookDto,
   MrvHistoryResponse,
   MrvAggregateResponse,
   OracleStatusResponse,
 } from './oracle.service';
+import { MrvWebhookDto } from './dto/mrv-webhook.dto';
 import { AdminGuard } from '../admin/admin.guard';
 import { WebhookIpAllowlistGuard } from '../webhooks/webhook-ip-allowlist.guard';
 import { Observable } from 'rxjs';

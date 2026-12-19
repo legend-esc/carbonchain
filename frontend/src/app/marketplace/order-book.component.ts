@@ -1,8 +1,10 @@
 import {
   Component,
+  InjectionToken,
   Input,
   OnInit,
   OnDestroy,
+  effect,
   signal,
   computed,
   inject,
@@ -10,6 +12,11 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { DepthChartComponent } from './depth-chart.component';
+import { OfflineService } from '../offline/offline.service';
+
+export const ORDER_BOOK_WS_URL = new InjectionToken<string>('ORDER_BOOK_WS_URL');
+export const INITIAL_RECONNECT_MS = 1000;
+export const MAX_RECONNECT_MS = 30_000;
 
 // ── Types ────────────────────────────────────────��─────────────────────────
 
@@ -42,6 +49,36 @@ export function buildLevels(
     .sort((a, b) => (side === 'bid' ? b[0] - a[0] : a[0] - b[0]));
 
   // Compute cumulative totals
+  let cum = 0;
+  return sorted.map(([price, quantity]) => {
+    cum += quantity;
+    return { price, quantity, total: cum, side };
+  });
+}
+
+/**
+ * Apply incremental delta updates to existing order book levels.
+ * Matching price levels are replaced (not summed), and levels with quantity <= 0
+ * are removed before recomputing sort order and cumulative totals.
+ */
+export function applyDelta(
+  prev: readonly OrderBookEntry[],
+  updates: ReadonlyArray<{ price: number; quantity: number }>,
+  side: 'bid' | 'ask',
+): OrderBookEntry[] {
+  const levels = new Map<number, number>(prev.map((e) => [e.price, e.quantity]));
+  for (const { price, quantity } of updates) {
+    if (quantity <= 0) {
+      levels.delete(price);
+    } else {
+      levels.set(price, quantity);
+    }
+  }
+
+  const sorted = Array.from(levels.entries()).sort((a, b) =>
+    side === 'bid' ? b[0] - a[0] : a[0] - b[0],
+  );
+
   let cum = 0;
   return sorted.map(([price, quantity]) => {
     cum += quantity;
@@ -315,10 +352,12 @@ export function buildLevels(
   ],
 })
 export class OrderBookComponent implements OnInit, OnDestroy {
-  /** WebSocket URL — override in tests via Input. */
-  @Input() wsUrl: string = this.resolveWsUrl();
-
+  private readonly injectedWsUrl = inject(ORDER_BOOK_WS_URL, { optional: true });
+  private readonly offlineService = inject(OfflineService, { optional: true });
   private readonly zone = inject(NgZone);
+
+  /** WebSocket URL — override in tests via Input or ORDER_BOOK_WS_URL token. */
+  @Input() wsUrl: string = this.resolveWsUrl();
 
   readonly connected = signal(false);
   readonly error = signal<string | null>(null);
@@ -343,7 +382,17 @@ export class OrderBookComponent implements OnInit, OnDestroy {
 
   private ws: WebSocket | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+  private pendingReconnect = false;
   private destroyed = false;
+
+  private readonly onlineEffect = effect(() => {
+    const offline = this.offlineService?.isOffline() ?? false;
+    if (!offline && this.pendingReconnect && !this.destroyed) {
+      this.pendingReconnect = false;
+      this.connect();
+    }
+  });
 
   ngOnInit(): void {
     this.connect();
@@ -355,7 +404,12 @@ export class OrderBookComponent implements OnInit, OnDestroy {
   }
 
   private resolveWsUrl(): string {
-    return 'ws://localhost:3000/order-book';
+    if (this.injectedWsUrl) return this.injectedWsUrl;
+    if (typeof window === 'undefined' || !window.location) {
+      return 'ws://localhost:3000/order-book';
+    }
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${window.location.host}/order-book`;
   }
 
   private connect(): void {
@@ -367,6 +421,7 @@ export class OrderBookComponent implements OnInit, OnDestroy {
 
       ws.onopen = () => {
         this.zone.run(() => {
+          this.reconnectAttempts = 0;
           this.connected.set(true);
           this.error.set(null);
         });
@@ -388,12 +443,30 @@ export class OrderBookComponent implements OnInit, OnDestroy {
           this.connected.set(false);
         });
         if (!this.destroyed) {
-          this.reconnectTimer = setTimeout(() => this.connect(), 3000);
+          this.scheduleReconnect();
         }
       };
-    } catch (err) {
+    } catch {
       this.error.set('Could not connect to order book feed.');
     }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.destroyed) return;
+    if (this.offlineService?.isOffline()) {
+      this.pendingReconnect = true;
+      return;
+    }
+
+    const delay = Math.min(INITIAL_RECONNECT_MS * 2 ** this.reconnectAttempts, MAX_RECONNECT_MS);
+    this.reconnectAttempts++;
+    this.reconnectTimer = setTimeout(() => {
+      if (this.offlineService?.isOffline()) {
+        this.pendingReconnect = true;
+        return;
+      }
+      this.connect();
+    }, delay);
   }
 
   private handleMessage(raw: string): void {
@@ -404,25 +477,16 @@ export class OrderBookComponent implements OnInit, OnDestroy {
       return; // ignore malformed frames
     }
     if (msg.type === 'snapshot') {
-      this._bids.set(buildLevels(msg.bids, 'bid'));
-      this._asks.set(buildLevels(msg.asks, 'ask'));
+      this._bids.set(buildLevels(msg.bids ?? [], 'bid'));
+      this._asks.set(buildLevels(msg.asks ?? [], 'ask'));
     } else if (msg.type === 'update') {
-      this._bids.update((prev) =>
-        buildLevels(
-          [...prev.map((e) => ({ price: e.price, quantity: e.quantity })), ...msg.bids],
-          'bid',
-        ),
-      );
-      this._asks.update((prev) =>
-        buildLevels(
-          [...prev.map((e) => ({ price: e.price, quantity: e.quantity })), ...msg.asks],
-          'ask',
-        ),
-      );
+      this._bids.update((prev) => applyDelta(prev, msg.bids ?? [], 'bid'));
+      this._asks.update((prev) => applyDelta(prev, msg.asks ?? [], 'ask'));
     }
   }
 
   private cleanup(): void {
+    this.pendingReconnect = false;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

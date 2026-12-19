@@ -29,8 +29,10 @@
   </div>
 
   <dl class="hash-details">
-    <dt>On-Chain SHA-256</dt>
-    <dd class="mono">{{ normalizedExpectedHash() }}</dd>
+    @if (normalizedExpectedHash()) {
+      <dt>On-Chain SHA-256</dt>
+      <dd class="mono">{{ normalizedExpectedHash() }}</dd>
+    }
 
     @if (computedHash(); as actual) {
       <dt>Computed SHA-256</dt>

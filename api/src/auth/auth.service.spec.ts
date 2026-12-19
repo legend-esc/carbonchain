@@ -55,11 +55,20 @@ function createFakeCache() {
     });
   });
 
+  const scanKeys = jest.fn(async (pattern: string): Promise<string[]> => {
+    const regex = new RegExp(
+      '^' +
+        pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') +
+        '$',
+    );
+    return Array.from(store.keys()).filter((key) => regex.test(key));
+  });
+
   const clear = (): void => {
     store.clear();
   };
 
-  return { set, get, del, clear, mget };
+  return { set, get, del, clear, mget, scanKeys };
 }
 
 type FakeCache = ReturnType<typeof createFakeCache>;
@@ -412,6 +421,79 @@ describe('AuthService', () => {
       await expect(
         service.rotateRefreshToken(first.refresh_token),
       ).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  // === Session management — Issue #1173 / #1521
+
+  describe('session indexing and listing', () => {
+    it('stores session metadata under an account-scoped key', async () => {
+      const result = await service.issueTokenPair('GACCOUNT', 'family-1');
+      const session = await cache.get<{ account: string; familyId: string }>(
+        'auth:session:GACCOUNT:family-1',
+      );
+      expect(session).toMatchObject({
+        account: 'GACCOUNT',
+        familyId: 'family-1',
+      });
+      expect(result.refresh_token).toBeDefined();
+      expect(
+        await cache.get('auth:session:family-1'),
+      ).toBeNull();
+    });
+
+    it('lists only the requested account sessions using a single mget', async () => {
+      await cache.set('auth:session:GACCOUNT:family-a', {
+        familyId: 'family-a',
+        account: 'GACCOUNT',
+        createdAt: 1,
+        lastUsedAt: 100,
+      });
+      await cache.set('auth:session:GACCOUNT:family-b', {
+        familyId: 'family-b',
+        account: 'GACCOUNT',
+        createdAt: 2,
+        lastUsedAt: 300,
+      });
+      await cache.set('auth:session:GOTHER:family-c', {
+        familyId: 'family-c',
+        account: 'GOTHER',
+        createdAt: 3,
+        lastUsedAt: 400,
+      });
+      cache.get.mockClear();
+      cache.mget.mockClear();
+      cache.scanKeys.mockClear();
+
+      const sessions = await service.getActiveSessions('GACCOUNT');
+
+      expect(sessions.map((s) => s.familyId)).toEqual([
+        'family-b',
+        'family-a',
+      ]);
+      expect(cache.scanKeys).toHaveBeenCalledWith('auth:session:GACCOUNT:*');
+      expect(cache.mget).toHaveBeenCalledTimes(1);
+      expect(cache.mget).toHaveBeenCalledWith([
+        'auth:session:GACCOUNT:family-a',
+        'auth:session:GACCOUNT:family-b',
+      ]);
+      expect(cache.get).not.toHaveBeenCalled();
+    });
+
+    it('returns an empty list when the account has no sessions', async () => {
+      cache.mget.mockClear();
+      const sessions = await service.getActiveSessions('GEMPTY');
+      expect(sessions).toEqual([]);
+      expect(cache.mget).not.toHaveBeenCalled();
+    });
+
+    it('revokes a session at its account-scoped key', async () => {
+      await service.issueTokenPair('GACCOUNT', 'family-1');
+      await service.revokeSession('GACCOUNT', 'family-1');
+      expect(
+        await cache.get('auth:session:GACCOUNT:family-1'),
+      ).toBeNull();
+      expect(await service.getActiveSessions('GACCOUNT')).toEqual([]);
     });
   });
 

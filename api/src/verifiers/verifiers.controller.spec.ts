@@ -1,11 +1,21 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import request from 'supertest';
 import { CacheService } from '../common/cache.service';
 import { StellarService } from '../stellar/stellar.service';
 import { VerifiersController } from './verifiers.controller';
 import { VerifiersService } from './verifiers.service';
 import { VerifierMetricsService } from './verifier-metrics.service';
+import { DepositStakeDto, WithdrawStakeDto } from './dto/stake.dto';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AdminGuard } from '../admin/admin.guard';
 import { VerifierReputation } from '../../../shared';
 
 // ── Minimal mock for VerifiersService ─────────────────────────────────────────
@@ -15,6 +25,9 @@ const UNKNOWN_ADDRESS =
   'GAGMTFWZSEDGZ6GQWDDA3QOW54BQE3GEIVSIVZHY6KOHQ4WY26F7VOL7';
 const INVALID_ADDRESS = 'not-a-stellar-address';
 
+const VALID_CONTRACT_ID =
+  'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+
 const mockVerifiersService = {
   listVerifiers: jest.fn(),
   getVerifier: jest.fn(),
@@ -22,6 +35,8 @@ const mockVerifiersService = {
   getApprovalHistory: jest.fn(),
   approveCredit: jest.fn(),
   getReputation: jest.fn(),
+  depositStake: jest.fn(),
+  withdrawStake: jest.fn(),
 };
 
 const mockVerifierMetricsService = {
@@ -128,6 +143,121 @@ describe('VerifiersController', () => {
       expect(result.address).toBe(VALID_ADDRESS);
       expect(result.approvalCount).toBe(10);
       expect(result.disputeCount).toBe(0);
+    });
+  });
+
+  // ── #1537 — DepositStakeDto / WithdrawStakeDto & StellarAddressPipe ───────
+
+  describe('DepositStakeDto validation (#1537)', () => {
+    it('accepts a valid Stellar contract ID, positive amount, and non-negative nonce', async () => {
+      const dto = plainToInstance(DepositStakeDto, {
+        tokenId: VALID_CONTRACT_ID,
+        amount: '100000000',
+        nonce: '0',
+      });
+      const errors = await validate(dto);
+      expect(errors).toHaveLength(0);
+    });
+
+    it('rejects a G... public key as tokenId (expects C... contract ID)', async () => {
+      const dto = plainToInstance(DepositStakeDto, {
+        tokenId: VALID_ADDRESS,
+        amount: '100000000',
+        nonce: '0',
+      });
+      const errors = await validate(dto);
+      expect(errors.some((e) => e.property === 'tokenId')).toBe(true);
+    });
+
+    it('rejects zero, negative, and non-numeric amounts', async () => {
+      for (const amount of ['0', '-100', 'abc', '12.5', '']) {
+        const dto = plainToInstance(DepositStakeDto, {
+          tokenId: VALID_CONTRACT_ID,
+          amount,
+          nonce: '1',
+        });
+        const errors = await validate(dto);
+        expect(errors.some((e) => e.property === 'amount')).toBe(true);
+      }
+    });
+
+    it('rejects negative and non-numeric nonces', async () => {
+      for (const nonce of ['-1', 'abc', '']) {
+        const dto = plainToInstance(DepositStakeDto, {
+          tokenId: VALID_CONTRACT_ID,
+          amount: '100',
+          nonce,
+        });
+        const errors = await validate(dto);
+        expect(errors.some((e) => e.property === 'nonce')).toBe(true);
+      }
+    });
+  });
+
+  describe('WithdrawStakeDto validation (#1537)', () => {
+    it('accepts a valid Stellar contract ID and non-negative nonce', async () => {
+      const dto = plainToInstance(WithdrawStakeDto, {
+        tokenId: VALID_CONTRACT_ID,
+        nonce: '5',
+      });
+      const errors = await validate(dto);
+      expect(errors).toHaveLength(0);
+    });
+
+    it('rejects invalid tokenId and invalid nonce', async () => {
+      const dto = plainToInstance(WithdrawStakeDto, {
+        tokenId: 'invalid-contract',
+        nonce: '-5',
+      });
+      const errors = await validate(dto);
+      expect(errors.some((e) => e.property === 'tokenId')).toBe(true);
+      expect(errors.some((e) => e.property === 'nonce')).toBe(true);
+    });
+  });
+
+  describe('HTTP ValidationPipe & StellarAddressPipe (#1537)', () => {
+    it('rejects invalid Stellar address on GET /verifiers/:address with 400', async () => {
+      const moduleRef = await Test.createTestingModule({
+        controllers: [VerifiersController],
+        providers: [
+          { provide: VerifiersService, useValue: mockVerifiersService },
+          {
+            provide: VerifierMetricsService,
+            useValue: mockVerifierMetricsService,
+          },
+          { provide: ConfigService, useValue: mockConfigService },
+          { provide: StellarService, useValue: mockStellarService },
+          { provide: CacheService, useValue: mockCacheService },
+        ],
+      })
+        .overrideGuard(JwtAuthGuard)
+        .useValue({ canActivate: () => true })
+        .overrideGuard(AdminGuard)
+        .useValue({ canActivate: () => true })
+        .compile();
+
+      const app = moduleRef.createNestApplication();
+      app.useGlobalPipes(
+        new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }),
+      );
+      await app.init();
+
+      await request(app.getHttpServer())
+        .get(`/verifiers/${INVALID_ADDRESS}`)
+        .expect(400);
+      expect(mockVerifiersService.getVerifier).not.toHaveBeenCalled();
+
+      await request(app.getHttpServer())
+        .post(`/verifiers/${VALID_ADDRESS}/stake/deposit`)
+        .send({
+          tokenId: VALID_CONTRACT_ID,
+          amount: '100',
+          nonce: '0',
+          extraField: 'should-fail',
+        })
+        .expect(400);
+
+      await app.close();
     });
   });
 });

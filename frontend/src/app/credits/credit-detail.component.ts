@@ -46,7 +46,7 @@ import { ProvenanceTimelineComponent } from './provenance-timeline.component';
             <dt>Tonnes</dt>
             <dd>{{ formatTonnes(credit()!.tonnes) }}</dd>
             <dt>Issued At</dt>
-            <dd>{{ credit()!.issued_at | date: 'medium' }}</dd>
+            <dd>{{ credit()!.issued_at * 1000 | date: 'medium' }}</dd>
             <dt>IPFS</dt>
             <dd>
               <a
@@ -182,20 +182,6 @@ import { ProvenanceTimelineComponent } from './provenance-timeline.component';
                         Enter a value between 0.1 and {{ maxSplitTonnes() }} t.
                       </span>
                     }
-                  </div>
-
-                  <div class="field-group">
-                    <label class="field-label" for="split-destination">
-                      Destination address for first child
-                    </label>
-                    <input
-                      id="split-destination"
-                      class="text-input"
-                      type="text"
-                      placeholder="G… (leave blank to keep in your wallet)"
-                      [(ngModel)]="splitDestinationInput"
-                      name="splitDestination"
-                    />
                   </div>
 
                   <div class="form-actions">
@@ -524,20 +510,20 @@ export class CreditDetailComponent implements OnInit {
   readonly splitResult = signal<{ childCredit1: string; childCredit2: string } | null>(null);
 
   splitTonnesInput: number | null = null;
-  splitDestinationInput = '';
 
-  /** Maximum tonnes that can be split off (exclusive upper bound). */
+  /** Maximum tonnes that can be split off. */
   readonly maxSplitTonnes = computed(() => {
     const c = this.credit();
     if (!c) return 0;
-    return Number(BigInt(c.tonnes) / 1_000_000n) - 0.1;
+    const totalTonnes = Number(c.tonnes) / 1_000_000;
+    return Math.max(0, Number((totalTonnes - 0.1).toFixed(6)));
   });
 
   isSplitValid(): boolean {
     const max = this.maxSplitTonnes();
     const val = this.splitTonnesInput;
-    if (val === null || val === undefined) return false;
-    return val > 0 && val < max + 0.1; // allow up to maxSplitTonnes
+    if (val === null || val === undefined || max <= 0) return false;
+    return val > 0 && val <= max;
   }
 
   // ── Merge state ────────────────────────────────────────────────────────────
@@ -548,7 +534,7 @@ export class CreditDetailComponent implements OnInit {
   readonly mergeResult = signal<{ mergedCreditId: string } | null>(null);
   readonly mergeSelectedIds = signal<string[]>([]);
 
-  /** Credits eligible for merge: same methodology, vintage year, issuer; not this credit. */
+  /** Credits eligible for merge: same owner, methodology, vintage year, issuer; not this credit. */
   readonly eligibleCredits = computed(() => {
     const c = this.credit();
     if (!c) return [];
@@ -557,6 +543,7 @@ export class CreditDetailComponent implements OnInit {
       .filter(
         (other) =>
           other.id !== c.id &&
+          other.owner === c.owner &&
           other.status === CreditStatus.Active &&
           other.methodology === c.methodology &&
           other.vintage_year === c.vintage_year &&
@@ -587,12 +574,22 @@ export class CreditDetailComponent implements OnInit {
       this.loading.set(false);
     }
     this.loadProvenance(id);
-    // Load store so eligible merge candidates are available.
+    // Load MRV history and store so eligible merge candidates are available.
     const c = this.credit();
     if (c?.project_id) {
+      this.loadMrvHistory(c.project_id);
       this.store.loadByProject(c.project_id).catch(() => {
         /* non-critical */
       });
+    }
+  }
+
+  private async loadMrvHistory(projectId: string): Promise<void> {
+    try {
+      const res = await firstValueFrom(this.api.getOracleHistory(projectId));
+      this.mrvHistory.set(res.data);
+    } catch {
+      /* non-critical */
     }
   }
 
@@ -624,7 +621,6 @@ export class CreditDetailComponent implements OnInit {
     this.splitError.set(null);
     this.splitResult.set(null);
     this.splitTonnesInput = null;
-    this.splitDestinationInput = '';
   }
 
   toggleMergePanel(): void {

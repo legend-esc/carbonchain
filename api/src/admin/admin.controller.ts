@@ -15,6 +15,11 @@ import { AdminGuard } from './admin.guard';
 import { AdminService, AdminStats, AuditContext } from './admin.service';
 import type { VerifierCapabilities, AuditQueryOptions } from './admin.service';
 import { ReportsService } from './reports.service';
+import {
+  ReconciliationService,
+  type DiscrepancyRecord,
+  type ReconciliationSummary,
+} from '../reconciliation/reconciliation.service';
 import { AdminAuditEntity } from './admin-audit.entity';
 import { CreditStatus } from '../../../shared';
 import type { Response as ExpressResponse } from 'express';
@@ -52,6 +57,7 @@ export class AdminController {
   constructor(
     private readonly adminService: AdminService,
     private readonly reportsService: ReportsService,
+    private readonly reconciliationService: ReconciliationService,
   ) {}
 
   @ApiOperation({ summary: 'Get admin stats' })
@@ -289,5 +295,32 @@ export class AdminController {
       res.write(chunk);
     }
     res.end();
+  }
+
+  // ─── Reconciliation ─────────────────────────────────────────────────────
+
+  @ApiOperation({ summary: 'Trigger credit and offer reconciliation run' })
+  @ApiResponse({ status: 200, description: 'Reconciliation run summary' })
+  @Post('reconciliation/run')
+  runReconciliation(): Promise<ReconciliationSummary> {
+    return this.reconciliationService.runNightlyReconciliation();
+  }
+
+  @ApiOperation({ summary: 'List reconciliation discrepancies' })
+  @ApiResponse({ status: 200, description: 'Discrepancy rows' })
+  @ApiQuery({ name: 'entityType', required: false, enum: ['credit', 'offer'] })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'offset', required: false, type: Number })
+  @Get('reconciliation/discrepancies')
+  getReconciliationDiscrepancies(
+    @Query('entityType') entityType?: 'credit' | 'offer',
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ): Promise<{ rows: DiscrepancyRecord[]; total: number }> {
+    return this.reconciliationService.getDiscrepancies({
+      entityType,
+      limit: limit ? Number(limit) : undefined,
+      offset: offset ? Number(offset) : undefined,
+    });
   }
 }

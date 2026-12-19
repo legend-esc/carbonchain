@@ -11,6 +11,7 @@ import {
 import { NonceService } from '../common/nonce.service';
 import { ETagCacheInterceptor } from './etag-cache.interceptor';
 import { RetirementModule } from '../retirement/retirement.module';
+import { DrawdownForecastService } from './drawdown-forecast.service';
 
 @Module({
   imports: [
@@ -25,11 +26,12 @@ import { RetirementModule } from '../retirement/retirement.module';
   controllers: [CreditsController],
   providers: [
     CreditsService,
+    DrawdownForecastService,
     NonceService,
     { provide: CREDIT_REPOSITORY, useClass: InMemoryCreditRepository },
     ETagCacheInterceptor,
   ],
-  exports: [CreditsService, CREDIT_REPOSITORY],
+  exports: [CreditsService, DrawdownForecastService, CREDIT_REPOSITORY],
 })
 export class CreditsModule implements OnApplicationBootstrap {
   constructor(private readonly nonceService: NonceService) {}

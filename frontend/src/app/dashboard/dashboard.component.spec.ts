@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { DashboardComponent } from './dashboard.component';
 import { CreditStore } from '../core/store/credit.store';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
@@ -155,6 +155,75 @@ describe('DashboardComponent', () => {
         (el as HTMLElement).textContent?.includes('dashboard.loading'),
       );
       expect(hasLoadingMsg).toBeFalsy();
+    });
+  });
+
+  describe('#1571 fixes', () => {
+    it('formats Total Tonnes stat card instead of rendering raw micro-tonnes', () => {
+      const statCards = fixture.nativeElement.querySelectorAll('.stat-card__value');
+      const totalTonnesText = statCards[3]?.textContent?.trim();
+      expect(totalTonnesText).toBe('2 t');
+    });
+
+    it('supports keyboard focus and Enter/Space activation on credit rows', () => {
+      const row = fixture.nativeElement.querySelector('tbody .credits-table__row') as HTMLElement;
+      expect(row.getAttribute('tabindex')).toBe('0');
+
+      row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(storeSpy.select).toHaveBeenCalledWith('credit-001');
+
+      storeSpy.select.mockClear();
+      row.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
+      expect(storeSpy.select).toHaveBeenCalledWith('credit-001');
+    });
+
+    it('tolerates individual retirement lookup failures via Promise.allSettled', async () => {
+      const retired1 = { ...mockCredit, id: 'ret-c1', status: CreditStatus.Retired };
+      const retired2 = { ...mockCredit, id: 'ret-c2', status: CreditStatus.Retired };
+      storeSpy.retiredCredits.set([retired1, retired2]);
+      apiSpy.getRetirement.mockImplementation((id: string) =>
+        id === 'ret-c1'
+          ? throwError(() => new Error('404 Not Found'))
+          : of({ ...mockRetirement, id: 'ret-002', credit_id: 'ret-c2' }),
+      );
+
+      await (component as any).init('GPUBKEY123');
+      fixture.detectChanges();
+
+      expect((component as any).retirements().length).toBe(1);
+      expect((component as any).retirementsError()).toBeNull();
+    });
+
+    it('reloads dashboard data when wallet.publicKey() changes', async () => {
+      const pkSignal = signal<string | null>('GPUBKEY_A');
+      TestBed.resetTestingModule();
+      const localStoreSpy = createStoreSpy();
+      const localWalletSpy = {
+        connect: vi.fn(),
+        isConnected: () => pkSignal() !== null,
+        publicKey: pkSignal,
+        state: () => 'connected',
+        error: () => null,
+      };
+
+      await TestBed.configureTestingModule({
+        imports: [DashboardComponent],
+        providers: [
+          { provide: CreditStore, useValue: localStoreSpy },
+          { provide: StellarWalletService, useValue: localWalletSpy },
+          { provide: ApiService, useValue: apiSpy },
+        ],
+      }).compileComponents();
+
+      const localFixture = TestBed.createComponent(DashboardComponent);
+      localFixture.detectChanges();
+      await localFixture.whenStable();
+      expect(localStoreSpy.loadByOwner).toHaveBeenCalledWith('GPUBKEY_A');
+
+      pkSignal.set('GPUBKEY_B');
+      localFixture.detectChanges();
+      await localFixture.whenStable();
+      expect(localStoreSpy.loadByOwner).toHaveBeenCalledWith('GPUBKEY_B');
     });
   });
 });

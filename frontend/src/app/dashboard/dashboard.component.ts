@@ -1,4 +1,4 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, effect, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { CreditStore } from '../core/store/credit.store';
@@ -15,7 +15,7 @@ import { firstValueFrom } from 'rxjs';
   templateUrl: './dashboard.component.html',
   styleUrl: './dashboard.component.css',
 })
-export class DashboardComponent implements OnInit {
+export class DashboardComponent {
   protected readonly store = inject(CreditStore);
   protected readonly wallet = inject(StellarWalletService);
   private readonly api = inject(ApiService);
@@ -25,11 +25,16 @@ export class DashboardComponent implements OnInit {
   protected readonly retirementsLoading = signal(false);
   protected readonly retirementsError = signal<string | null>(null);
 
-  ngOnInit(): void {
-    const key = this.wallet.publicKey();
-    if (key) {
+  constructor() {
+    effect(() => {
+      const key = this.wallet.publicKey();
+      if (!key) {
+        this.retirements.set([]);
+        this.retirementsError.set(null);
+        return;
+      }
       void this.init(key);
-    }
+    });
   }
 
   private async init(key: string): Promise<void> {
@@ -41,7 +46,9 @@ export class DashboardComponent implements OnInit {
 
   async connectWallet(): Promise<void> {
     const publicKey = await this.wallet.connect();
-    await this.init(publicKey);
+    if (publicKey && this.wallet.publicKey() !== publicKey) {
+      await this.init(publicKey);
+    }
   }
 
   selectCredit(id: string): void {
@@ -65,10 +72,14 @@ export class DashboardComponent implements OnInit {
     try {
       // Fetch retirement IDs for retired credits owned by this account
       const retiredCredits = this.store.retiredCredits();
-      const records = await Promise.all(
+      const results = await Promise.allSettled(
         retiredCredits.map((c) => firstValueFrom(this.api.getRetirement(c.id))),
       );
-      this.retirements.set(records.filter(Boolean));
+      const records = results
+        .filter((r): r is PromiseFulfilledResult<RetirementRecord> => r.status === 'fulfilled')
+        .map((r) => r.value)
+        .filter(Boolean);
+      this.retirements.set(records);
     } catch (err) {
       this.retirementsError.set(err instanceof Error ? err.message : 'Failed to load retirements.');
     } finally {

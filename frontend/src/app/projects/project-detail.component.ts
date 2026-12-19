@@ -4,11 +4,12 @@ import { ActivatedRoute, RouterModule } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { ProjectProfile, CreditMetadata, MrvDataPoint } from '@shared';
 import { ApiService } from '../core/services/api.service';
+import { IpfsDocumentViewerComponent } from './ipfs-document-viewer.component';
 
 @Component({
   selector: 'app-project-detail',
   standalone: true,
-  imports: [CommonModule, RouterModule],
+  imports: [CommonModule, RouterModule, IpfsDocumentViewerComponent],
   template: `
     <div class="project-detail">
       @if (loading()) {
@@ -35,14 +36,10 @@ import { ApiService } from '../core/services/api.service';
         <section class="card">
           <h2>IPFS Documents</h2>
           @if (project()!.documents_cid) {
-            <a
-              class="ipfs-link"
-              [href]="'https://ipfs.io/ipfs/' + project()!.documents_cid"
-              target="_blank"
-              rel="noopener"
-            >
-              📄 View Project Documents ({{ project()!.documents_cid | slice: 0 : 20 }}…)
-            </a>
+            <app-ipfs-document-viewer
+              [cid]="project()!.documents_cid"
+              [title]="project()!.name + ' Documents'"
+            />
           } @else {
             <p class="status">No documents uploaded.</p>
           }

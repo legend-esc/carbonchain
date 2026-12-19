@@ -58,10 +58,10 @@ input CreditFilter {
 
 type Query {
   credit(id: ID!): Credit
-  credits(filter: CreditFilter): [Credit]
+  credits(filter: CreditFilter, limit: Int, offset: Int): [Credit]
   project(id: ID!): Project
-  projects(filter: CreditFilter): [Project]
+  projects(filter: CreditFilter, limit: Int, offset: Int): [Project]
   verifier(address: ID!): Verifier
-  verifiers: [Verifier]
+  verifiers(limit: Int, offset: Int): [Verifier]
   retirement(id: ID!): Retirement
 }

@@ -1,7 +1,14 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { UnauthorizedException, BadRequestException } from '@nestjs/common';
+import {
+  UnauthorizedException,
+  BadRequestException,
+  ServiceUnavailableException,
+  NotFoundException,
+} from '@nestjs/common';
+import { nativeToScVal } from '@stellar/stellar-sdk';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'crypto';
+import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import {
   OracleService,
   MrvWebhookDto,
@@ -32,6 +39,7 @@ const mockConfigService = {
 const mockCacheService = {
   get: jest.fn().mockResolvedValue(null),
   set: jest.fn().mockResolvedValue(undefined),
+  setIfAbsent: jest.fn().mockResolvedValue(true),
   del: jest.fn().mockResolvedValue(undefined),
 };
 
@@ -78,6 +86,43 @@ function makeDto(overrides: Partial<MrvWebhookDto> = {}): MrvWebhookDto {
 const VALID_ORACLE_KEY =
   'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
 
+function makeMrvScValVec(
+  items: Array<{
+    oracle: string;
+    project_id: string;
+    tonnes: bigint;
+    recorded_at: number;
+    anomaly: boolean;
+  }>,
+): xdr.ScVal {
+  return xdr.ScVal.scvVec(
+    items.map((item) =>
+      xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({
+          key: nativeToScVal('anomaly', { type: 'symbol' }),
+          val: nativeToScVal(item.anomaly, { type: 'bool' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('oracle', { type: 'symbol' }),
+          val: nativeToScVal(item.oracle, { type: 'address' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('project_id', { type: 'symbol' }),
+          val: nativeToScVal(item.project_id, { type: 'string' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('recorded_at', { type: 'symbol' }),
+          val: nativeToScVal(item.recorded_at, { type: 'u64' }),
+        }),
+        new xdr.ScMapEntry({
+          key: nativeToScVal('tonnes', { type: 'symbol' }),
+          val: nativeToScVal(item.tonnes, { type: 'i128' }),
+        }),
+      ]),
+    ),
+  );
+}
+
 /** Build a minimal MrvDataPoint with sensible defaults */
 function makePoint(overrides: Partial<MrvDataPoint> = {}): MrvDataPoint {
   return {
@@ -109,8 +154,9 @@ describe('OracleService', () => {
 
     service = module.get<OracleService>(OracleService);
     jest.clearAllMocks();
-    // Default: cache miss
+    // Default: cache miss & atomic nonce acquisition succeeds
     mockCacheService.get.mockResolvedValue(null);
+    mockCacheService.setIfAbsent.mockResolvedValue(true);
   });
 
   // ── #474: ingestMrvData ────────────────────────────────────────────────────
@@ -326,6 +372,42 @@ describe('OracleService', () => {
       // readContract should NOT have been called
       expect(mockStellarService.readContract).not.toHaveBeenCalled();
     });
+
+    it('decodes real xdr.ScVal contract responses via scValToNative', async () => {
+      const scVal = makeMrvScValVec([
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 2500000n,
+          recorded_at: 1735689600,
+          anomaly: false,
+        },
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 5000000n,
+          recorded_at: 1735776000,
+          anomaly: true,
+        },
+      ]);
+      expect(scVal).toBeInstanceOf(xdr.ScVal);
+      mockStellarService.readContract.mockResolvedValueOnce(scVal);
+
+      const result = await service.getHistory('PROJ-001', 1, 20);
+      expect(result.total).toBe(2);
+      expect(result.data).toHaveLength(2);
+      expect(result.data[0]).toMatchObject({
+        oracle: VALID_ORACLE_KEY,
+        project_id: 'PROJ-001',
+        tonnes_sequestered: '2500000',
+        measurement_date: 1735689600,
+        anomaly_flag: false,
+      });
+      expect(result.data[1]).toMatchObject({
+        tonnes_sequestered: '5000000',
+        anomaly_flag: true,
+      });
+    });
   });
 
   // ── #476: getAggregate ────────────────────────────────────────────────────
@@ -461,6 +543,120 @@ describe('OracleService', () => {
       const result = await service.getAggregate('PROJ-001');
       expect(result.totalTonnes).toBe('9999');
       expect(mockStellarService.readContract).not.toHaveBeenCalled();
+    });
+
+    it('decodes real xdr.ScVal contract responses for aggregate computation', async () => {
+      const scVal = makeMrvScValVec([
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 1000000n,
+          recorded_at: 1735689600,
+          anomaly: false,
+        },
+        {
+          oracle: VALID_ORACLE_KEY,
+          project_id: 'PROJ-001',
+          tonnes: 4000000n,
+          recorded_at: 1735776000,
+          anomaly: true,
+        },
+      ]);
+      mockCacheService.get.mockResolvedValue(null);
+      mockStellarService.readContract.mockResolvedValueOnce(scVal);
+
+      const result = await service.getAggregate('PROJ-001');
+      expect(result.totalTonnes).toBe('5000000');
+      expect(result.readingCount).toBe(2);
+      expect(result.anomalyCount).toBe(1);
+      expect(result.latestReading?.measurement_date).toBe(1735776000);
+    });
+  });
+
+  // ── #1539: setProjectAnomalyThreshold uses readContract for get_nonce ──────
+
+  describe('setProjectAnomalyThreshold (#1539)', () => {
+    it('reads get_nonce via readContract and only invokes set_project_anomaly_threshold', async () => {
+      mockStellarService.readContract.mockResolvedValue(
+        nativeToScVal(42n, { type: 'u64' }),
+      );
+      mockStellarService.invokeContract.mockResolvedValue({
+        returnValue: null,
+      });
+
+      const result = await service.setProjectAnomalyThreshold('PROJ-001', 1500);
+
+      expect(result).toEqual({ projectId: 'PROJ-001', thresholdBps: 1500 });
+      expect(mockStellarService.readContract).toHaveBeenCalledTimes(1);
+      expect(mockStellarService.readContract).toHaveBeenCalledWith(
+        'CORACLE',
+        'get_nonce',
+        expect.any(Array),
+      );
+      expect(mockStellarService.invokeContract).toHaveBeenCalledTimes(1);
+      expect(mockStellarService.invokeContract).toHaveBeenCalledWith(
+        'CORACLE',
+        'set_project_anomaly_threshold',
+        expect.any(Array),
+        expect.anything(),
+      );
+    });
+  });
+
+  // ── #1541: SSE cleanup, contract error mapping, atomic SET NX ──────────────
+
+  describe('SSE stream cleanup and error mapping (#1541)', () => {
+    it('removes project Subject from projectStreams when last subscriber disconnects', () => {
+      const streams = (
+        service as unknown as { projectStreams: Map<string, unknown> }
+      ).projectStreams;
+
+      const sub1 = service.streamProject('PROJ-SSE').subscribe();
+      const sub2 = service.streamProject('PROJ-SSE').subscribe();
+      expect(streams.has('PROJ-SSE')).toBe(true);
+
+      sub1.unsubscribe();
+      expect(streams.has('PROJ-SSE')).toBe(true);
+
+      sub2.unsubscribe();
+      expect(streams.has('PROJ-SSE')).toBe(false);
+    });
+
+    it('maps Soroban contract error codes in ingestMrvData via mapOracleContractError', async () => {
+      mockStellarService.invokeContract.mockRejectedValueOnce(
+        new Error('Error(Contract, #404)'),
+      );
+      await expect(service.ingestMrvData(makeDto())).rejects.toThrow(
+        ServiceUnavailableException,
+      );
+
+      mockStellarService.invokeContract.mockRejectedValueOnce(
+        new Error('Error(Contract, #405)'),
+      );
+      await expect(service.ingestMrvData(makeDto())).rejects.toThrow(
+        NotFoundException,
+      );
+
+      mockStellarService.invokeContract.mockRejectedValueOnce(
+        new Error('contract error 401'),
+      );
+      await expect(service.ingestMrvData(makeDto())).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+
+    it('uses atomic setIfAbsent (SET NX) for webhook replay protection', async () => {
+      mockCacheService.setIfAbsent.mockResolvedValueOnce(false);
+      const dto = makeDto();
+
+      await expect(service.ingestMrvData(dto)).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(mockCacheService.setIfAbsent).toHaveBeenCalledWith(
+        `oracle:webhook:nonce:${dto.oraclePublicKey}:${dto.nonce}`,
+        true,
+        300,
+      );
     });
   });
 });

@@ -10,6 +10,7 @@ import {
   ParseIntPipe,
   UseGuards,
   Optional,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { MarketplaceService, KeysetPage } from './marketplace.service';
@@ -17,6 +18,8 @@ import { CreateOfferDto } from './dto/create-offer.dto';
 import { QuoteOfferDto, QuoteResult } from './dto/quote-offer.dto';
 import { Offer } from '../../../shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { StellarAddressPipe } from '../common/pipes/stellar-address.pipe';
+import { Idempotent } from '../common/idempotency.interceptor';
 import {
   WashTradingDetectorService,
   CandleData,
@@ -79,6 +82,7 @@ export class MarketplaceController {
   @ApiResponse({ status: 201, description: 'Offer created' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @UseGuards(JwtAuthGuard)
+  @Idempotent()
   @Post('offer')
   createOffer(
     @Body() dto: CreateOfferDto,
@@ -101,10 +105,15 @@ export class MarketplaceController {
   @Get('offer/:id/xdr')
   getBuyOfferXdr(
     @Param('id', ParseIntPipe) id: number,
-    @Query('buyerPublicKey') buyerPublicKey: string,
+    @Request() req: { user: { account: string } },
+    @Query('buyerPublicKey') buyerPublicKey?: string,
   ): Promise<{ xdr: string }> {
+    const resolvedBuyer =
+      buyerPublicKey !== undefined
+        ? new StellarAddressPipe().transform(buyerPublicKey)
+        : req.user.account;
     return this.marketplaceService
-      .buildBuyOfferXdr(buyerPublicKey, id)
+      .buildBuyOfferXdr(resolvedBuyer, id)
       .then((xdr) => ({ xdr }));
   }
 
@@ -121,8 +130,14 @@ export class MarketplaceController {
   @Delete('offer/:id/seller/:address')
   cancelOffer(
     @Param('id', ParseIntPipe) id: number,
-    @Request() req: any,
+    @Param('address', StellarAddressPipe) address: string,
+    @Request() req: { user: { account: string } },
   ): Promise<void> {
+    if (address !== req.user.account) {
+      throw new ForbiddenException(
+        'Cannot cancel an offer on behalf of another seller',
+      );
+    }
     return this.marketplaceService.cancelOffer(req.user.account, id);
   }
 
@@ -131,6 +146,7 @@ export class MarketplaceController {
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 410, description: 'Offer has expired' })
   @UseGuards(JwtAuthGuard)
+  @Idempotent()
   @Post('offer/:id/buy')
   buyOffer(
     @Param('id', ParseIntPipe) id: number,
@@ -148,6 +164,7 @@ export class MarketplaceController {
   @ApiResponse({ status: 200, description: 'Quote returned successfully' })
   @ApiResponse({ status: 400, description: 'Invalid offer or account ID' })
   @ApiResponse({ status: 404, description: 'Offer not found' })
+  @Post('offer/:id/quote')
   @Post('offers/:id/quote')
   quoteOffer(
     @Param('id') id: string,

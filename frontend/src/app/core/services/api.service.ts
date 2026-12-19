@@ -140,6 +140,20 @@ export class ApiService {
     });
   }
 
+  /** POST /projects/:projectId/inspect */
+  inspectProject(
+    projectId: string,
+    decision: 'approved' | 'rejected',
+    token: string,
+    rejectReason?: string,
+  ): Observable<{ projectId: string; status: string }> {
+    return this.http.post<{ projectId: string; status: string }>(
+      `${this.baseUrl}/projects/${projectId}/inspect`,
+      { status: decision, ...(rejectReason ? { rejectReason } : {}) },
+      { headers: this.authHeaders(token) },
+    );
+  }
+
   // ── Credits ───────────────────────────────────────────────────────────────
 
   /** GET /credits/:id */

@@ -33,7 +33,7 @@ export class RpcCircuitBreakerService {
   /** Rolling-window duration in ms. Default 10 000 ms. */
   private readonly windowMs: number;
 
-  /** Primary Horizon URL (from `HORIZON_URL` env var). */
+  /** Primary Horizon URL (from `STELLAR_HORIZON_URL` or fallback `HORIZON_URL` env var). */
   private readonly primaryUrl: string;
 
   /** Failover Horizon URL (from `BACKUP_HORIZON_URL` env var). */
@@ -52,7 +52,8 @@ export class RpcCircuitBreakerService {
     this.failureRateThreshold = 0.5;
     this.windowMs = 10_000;
     this.primaryUrl =
-      this.configService?.get<string>('HORIZON_URL') ??
+      this.configService?.get<string>('STELLAR_HORIZON_URL') ||
+      this.configService?.get<string>('HORIZON_URL') ||
       'https://horizon-testnet.stellar.org';
     this.failoverUrl =
       this.configService?.get<string>('BACKUP_HORIZON_URL') ?? this.primaryUrl;

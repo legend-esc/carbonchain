@@ -11,8 +11,11 @@ describe('StellarWalletService', () => {
   });
 
   afterEach(() => {
-    // clean up any freighter mock
+    // clean up any wallet mocks
     delete (window as any).freighter;
+    delete (window as any).xBull;
+    delete (window as any).albedo;
+    vi.restoreAllMocks();
   });
 
   it('creates the service', () => {
@@ -260,6 +263,112 @@ describe('StellarWalletService', () => {
       const matches = await service.checkNetworkMatch();
       expect(matches).toBe(true);
       expect(service.networkMismatch()).toBe(false);
+    });
+  });
+
+  // ── Issue #1558: XLM balance parsing and 404 handling ────────────────────
+
+  describe('XLM balance fetching (#1558)', () => {
+    it('parses Horizon balance in XLM directly without dividing by 1,000,000', async () => {
+      (window as any).freighter = {
+        getNetworkDetails: async () => ({
+          network: 'TESTNET',
+          networkPassphrase: 'Test SDF Network ; September 2015',
+        }),
+      };
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            balances: [{ asset_type: 'native', balance: '10000.0000000' }],
+          }),
+          { status: 200 },
+        ),
+      );
+
+      const balance = await service.getXlmBalance('GABC123');
+      expect(balance).toBe(10000);
+      expect(service.isAccountUnfunded()).toBe(false);
+    });
+
+    it('treats Horizon 404 as 0 XLM and marks account unfunded', async () => {
+      (window as any).freighter = {
+        getNetworkDetails: async () => ({
+          network: 'TESTNET',
+          networkPassphrase: 'Test SDF Network ; September 2015',
+        }),
+      };
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response('Not Found', { status: 404 }),
+      );
+
+      const balance = await service.getXlmBalance('GUNFUNDED');
+      expect(balance).toBe(0);
+      expect(service.isAccountUnfunded()).toBe(true);
+    });
+  });
+
+  // ── Issue #1559: Multi-provider signing and futurenet Horizon URL ────────
+
+  describe('multi-provider signing and Horizon URLs (#1559)', () => {
+    it('getHorizonUrl() resolves futurenet, testnet, and mainnet', async () => {
+      expect(service.getHorizonUrl()).toBe('https://horizon-testnet.stellar.org');
+
+      (window as any).freighter = {
+        isConnected: async () => true,
+        getPublicKey: async () => 'GFUTURE',
+        getNetworkDetails: async () => ({
+          network: 'FUTURENET',
+          networkPassphrase: 'Test SDF Future Network ; October 2022',
+        }),
+      };
+      await service.connect();
+      expect(service.getHorizonUrl()).toBe('https://horizon-futurenet.stellar.org');
+
+      (window as any).freighter.getNetworkDetails = async () => ({
+        network: 'PUBLIC',
+        networkPassphrase: 'Public Global Stellar Network ; September 2015',
+      });
+      await service.connect();
+      expect(service.getHorizonUrl()).toBe('https://horizon.stellar.org');
+    });
+
+    it('routes signTransaction() through xBull adapter when xBull is active', async () => {
+      const signSpy = vi.fn().mockResolvedValue({ signedXDR: 'xbull-signed-xdr' });
+      (window as any).xBull = {
+        connect: async () => ({ publicKey: 'GXBULL123' }),
+        sign: signSpy,
+        getPublicKey: async () => 'GXBULL123',
+      };
+
+      await service.connectWithProvider('xbull');
+      const signed = await service.signTransaction('raw-xdr', 'Test SDF Network ; September 2015');
+
+      expect(signed).toBe('xbull-signed-xdr');
+      expect(signSpy).toHaveBeenCalledWith({
+        xdr: 'raw-xdr',
+        networkPassphrase: 'Test SDF Network ; September 2015',
+      });
+    });
+
+    it('routes signTransaction() through Albedo adapter when Albedo is active', async () => {
+      const txSpy = vi.fn().mockResolvedValue({
+        signed_envelope_xdr: 'albedo-signed-xdr',
+        network: 'testnet',
+      });
+      (window as any).albedo = {
+        publicKey: async () => ({ pubkey: 'GALBEDO123', network: 'testnet' }),
+        tx: txSpy,
+      };
+
+      await service.connectWithProvider('albedo');
+      const signed = await service.signTransaction('raw-xdr', 'Test SDF Network ; September 2015');
+
+      expect(signed).toBe('albedo-signed-xdr');
+      expect(txSpy).toHaveBeenCalledWith({
+        xdr: 'raw-xdr',
+        network: 'Test SDF Network ; September 2015',
+        submit: false,
+      });
     });
   });
 });
