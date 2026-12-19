@@ -14,6 +14,7 @@ import {
   ValidationPipe,
   HttpCode,
   HttpStatus,
+  ForbiddenException,
   forwardRef,
   Inject,
   Optional,
@@ -43,6 +44,7 @@ import {
   DrawdownProjection,
 } from './drawdown-forecast.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AdminGuard } from '../admin/admin.guard';
 import { PageResult, CursorPageResult } from './credit.repository';
 import { BulkCreditsDto } from './dto/bulk-credits.dto';
 import { Idempotent } from '../common/idempotency.interceptor';
@@ -270,13 +272,24 @@ export class CreditsController {
   }
 
   @ApiOperation({ summary: 'List credits by project' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
   @Get('project/:projectId')
   async listByProject(
     @Param('projectId') projectId: string,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) _page: number,
-    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) _limit: number,
-  ): Promise<string[]> {
-    return this.creditsService.listCreditsByProject(projectId);
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number = 1,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number = 20,
+  ): Promise<{ data: string[]; total: number; page: number; limit: number }> {
+    const safePage = Math.max(parseInt(String(page), 10) || 1, 1);
+    const safeLimit = Math.min(
+      Math.max(parseInt(String(limit), 10) || 1, 1),
+      100,
+    );
+    return this.creditsService.listCreditsByProject(
+      projectId,
+      safePage,
+      safeLimit,
+    );
   }
 
   @ApiOperation({
@@ -362,13 +375,25 @@ export class CreditsController {
   })
   @ApiResponse({ status: 400, description: 'Invalid merge request' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden — callerPublicKey does not match authenticated user',
+  })
   @UseGuards(JwtAuthGuard)
+  @Idempotent()
   @Post('merge')
   async mergeCredits(
     @Body() dto: MergeCreditsDto,
+    @Request() req: { user: { account: string } },
   ): Promise<{ mergedCreditId: string; sourceCount: number }> {
+    const callerAccount = req.user.account;
+    if (dto.callerPublicKey && dto.callerPublicKey !== callerAccount) {
+      throw new ForbiddenException(
+        'callerPublicKey does not match authenticated account',
+      );
+    }
     return this.creditsService.mergeCredits(
-      dto.callerPublicKey,
+      callerAccount,
       dto.creditIds,
       dto.nonce,
     );
@@ -459,8 +484,12 @@ export class CreditsController {
     status: 401,
     description: 'Unauthorized — valid JWT required.',
   })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden — admin access required.',
+  })
   @ApiResponse({ status: 404, description: 'Credit not found.' })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @Post(':id/expire')
   async expireCredit(
     @Param('id') creditId: string,
@@ -554,8 +583,12 @@ export class CreditsController {
     status: 401,
     description: 'Unauthorized — valid JWT required.',
   })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden — admin access required.',
+  })
   @ApiResponse({ status: 404, description: 'Credit not found.' })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @Post(':id/resolve-dispute')
   async resolveDispute(
     @Param('id') creditId: string,
