@@ -53,60 +53,62 @@ git remote add upstream https://github.com/legend-esc/carbonchain.git
 
 ### Rust + Soroban Toolchain
 
-CarbonChain smart contracts are built using Rust and the Soroban SDK for Stellar.
+CarbonChain smart contracts are built using Rust 1.91.0 (the version pinned in CI) and the Soroban SDK for Stellar.
 
 Install Rust:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
+rustup toolchain install 1.91.0
+rustup default 1.91.0
 ```
 
-Install Soroban CLI:
+Install Stellar CLI:
 
 ```bash
-cargo install --locked soroban-cli
+cargo install --locked stellar-cli@26.1.0 --features opt
 ```
 
-Add WASM target:
+Add the WASM target used by the contract build:
 
 ```bash
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32v1-none
 ```
 
 Verify installation:
 
 ```bash
-rustc --version
-soroban --version
+rustc --version    # 1.91.0
+stellar --version  # 26.1.0
 ```
 
 ---
 
 ### Node.js for API and Frontend
 
-Both the NestJS API and Angular frontend require Node.js 18+.
+Both the NestJS API and Angular frontend run on Node.js 20 (the version pinned in CI); Node.js 20 LTS or newer is supported.
 
 Install Node.js via nvm (recommended):
 
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.0/install.sh | bash
-nvm install 18
-nvm use 18
+nvm install 20
+nvm use 20
 ```
 
-Install API dependencies:
+Install API dependencies (`--legacy-peer-deps` is required, matching CI):
 
 ```bash
 cd api
-npm install
+npm install --legacy-peer-deps
 ```
 
 Install frontend dependencies:
 
 ```bash
 cd frontend
-npm install
+npm install --legacy-peer-deps
 ```
 
 Install Angular CLI globally:
@@ -166,20 +168,17 @@ This funds a testnet account, compiles all four Soroban contracts, deploys them,
 
 ### Environment Diagnostics
 
+Verify each toolchain is available before continuing:
+
 ```bash
-anchorkit doctor
+rustc --version                                      # 1.91.0
+rustup target list --installed | grep wasm32v1-none
+stellar --version                                    # 26.1.0
+node --version                                       # v20+
+docker compose version
 ```
 
-The doctor command checks:
-
-- ✅ Rust toolchain installation
-- ✅ WASM target availability
-- ✅ Wallet (Freighter) configuration
-- ✅ Soroban RPC endpoint connectivity
-- ✅ Config file validity
-- ✅ Network connectivity
-
-See `docs/guides/DOCTOR_COMMAND.md` for complete documentation.
+If a command is missing, revisit the matching section above.
 
 ---
 
@@ -224,31 +223,19 @@ npm run test:cov
 ```bash
 cd frontend
 
-# Run all tests (Jasmine + Karma)
-ng test
+# Unit tests (Vitest, watch mode)
+npm test
 
-# Run tests in watch mode
-ng test --watch
+# Unit tests, single run with coverage (matches CI)
+npm run test:ci
 
-# Run tests with coverage
-ng test --code-coverage
+# End-to-end tests (Playwright)
+npm run test:e2e
 ```
 
 ### Configuration Validation
 
-**Linux / macOS**
-
-```bash
-./validate_all.sh
-./pre_deploy_validate.sh
-```
-
-**Windows**
-
-```powershell
-.\validate_all.ps1
-.\pre_deploy_validate.ps1
-```
+`api/.env` is validated against a Joi schema at startup (`api/src/env-validation.ts`), so a misconfigured environment fails fast with a descriptive error. See the [Environment Variables](#environment-variables) section and `README.md` for the full variable reference.
 
 ---
 
@@ -298,7 +285,7 @@ Type check:
 
 ```bash
 cd api
-npm run type-check
+npx tsc --noEmit
 ```
 
 - Use NestJS decorators consistently — no raw Express patterns
@@ -441,7 +428,7 @@ cargo test
 cd api && npm run test && npm run test:e2e
 
 # Frontend
-cd frontend && ng test --watch=false
+cd frontend && npm run test:ci
 ```
 
 3. Run all linters:
@@ -465,7 +452,7 @@ git add .
 git commit -m "feat(retirement): add PDF certificate generation"
 ```
 
-Commit types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `contract`
+Commit types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`, `perf` (enforced by commitlint using `@commitlint/config-conventional`)
 
 5. Push to your fork:
 
@@ -657,14 +644,12 @@ Before deploying updates or modifications to any Soroban smart contracts on Carb
 | File | Purpose |
 |---|---|
 | `README.md` | Main project documentation and quick start |
-| `ARCHITECTURE.md` | Full system architecture and design decisions |
+| `docs/architecture.md` | Full system architecture and design decisions |
 | `QUICK_START.md` | Quick reference with examples |
 | `CHANGELOG.md` | Version history |
 | `docs/features/ERROR_CODES_REFERENCE.md` | Stable API error codes |
 | `docs/features/SEP10_AUTH.md` | SEP-10 authentication |
 | `docs/features/TRANSACTION_STATE_TRACKER.md` | Credit lifecycle state machine |
-| `docs/guides/DOCTOR_COMMAND.md` | CLI diagnostics |
-| `docs/guides/ERROR_IMPLEMENTATION_GUIDE.md` | Error handling guide |
 
 See `docs/README.md` for the complete documentation index.
 
@@ -692,4 +677,4 @@ If you have questions or encounter issues:
 
 Thank you for contributing to CarbonChain!
 
-> Repository: [https://github.com/legend-esc/carbonchain.git](github-legend-esc:legend-esc/carbonchain.git)
+> Repository: [https://github.com/legend-esc/carbonchain.git](https://github.com/legend-esc/carbonchain.git)

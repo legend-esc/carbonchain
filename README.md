@@ -326,7 +326,7 @@ All contracts live in `contracts/` and are written in Rust targeting the Soroban
 
 ```bash
 cd contracts
-cargo build --target wasm32-unknown-unknown --release
+cargo build --target wasm32v1-none --release
 ```
 
 ### Contracts overview

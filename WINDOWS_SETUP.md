@@ -35,7 +35,9 @@ Inside your WSL2 Ubuntu terminal:
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
-rustup target add wasm32-unknown-unknown
+rustup toolchain install 1.91.0
+rustup default 1.91.0
+rustup target add wasm32v1-none
 ```
 
 Verify:
@@ -114,7 +116,7 @@ This keeps `LF` in the repo and converts `CRLF` → `LF` on checkout.
 ```bash
 # Build all contracts
 cd contracts
-cargo build --target wasm32-unknown-unknown --release
+cargo build --target wasm32v1-none --release
 
 # Run contract tests
 cargo test
@@ -122,9 +124,9 @@ cargo test
 # Start backing services
 docker compose up -d postgres redis
 
-# Install API dependencies
+# Install API dependencies (--legacy-peer-deps matches CI)
 cd ../api
-npm install
+npm install --legacy-peer-deps
 
 # Run database migrations
 npm run migration:run
@@ -161,13 +163,3 @@ For the best experience, use **VS Code with the "Remote — WSL" extension**:
 3. Open a WSL2 terminal, navigate to the repo, and run `code .`
 
 This opens VS Code connected to WSL2, giving you full Linux tooling with the Windows VS Code UI.
-
-### PowerShell scripts
-
-The project includes `.ps1` scripts for Windows (`validate_all.ps1`, `pre_deploy_validate.ps1`). Run them in PowerShell (not WSL2):
-
-```powershell
-.\validate_all.ps1
-```
-
-These scripts handle path translation and environment checks specific to Windows.
