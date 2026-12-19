@@ -9,9 +9,9 @@ export interface DrawdownProjection {
     days180: number;
   };
   projectedDepletionMonths: {
-    days30: { months: number; confidence: number };
-    days90: { months: number; confidence: number };
-    days180: { months: number; confidence: number };
+    days30: { months: number | null; confidence: number };
+    days90: { months: number | null; confidence: number };
+    days180: { months: number | null; confidence: number };
   };
   projectionDate: Date;
 }
@@ -38,21 +38,21 @@ export class DrawdownForecastService {
     const avg90 = this.calculateMovingAverage(retirementHistory, 90, now);
     const avg180 = this.calculateMovingAverage(retirementHistory, 180, now);
 
-    // Project depletion timeline
+    // Project depletion timeline (null when velocity is 0 to avoid Infinity -> null JSON coercion)
     const projection30 =
       currentInventory > 0 && avg30 > 0
         ? { months: currentInventory / avg30, confidence: 0.85 }
-        : { months: Infinity, confidence: 0 };
+        : { months: null, confidence: 0 };
 
     const projection90 =
       currentInventory > 0 && avg90 > 0
         ? { months: currentInventory / avg90, confidence: 0.7 }
-        : { months: Infinity, confidence: 0 };
+        : { months: null, confidence: 0 };
 
     const projection180 =
       currentInventory > 0 && avg180 > 0
         ? { months: currentInventory / avg180, confidence: 0.65 }
-        : { months: Infinity, confidence: 0 };
+        : { months: null, confidence: 0 };
 
     return {
       creditId,
