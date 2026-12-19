@@ -1,5 +1,13 @@
-import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
-import { OrderBookComponent, buildLevels, OrderBookMessage } from './order-book.component';
+import { signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import {
+  OrderBookComponent,
+  ORDER_BOOK_WS_URL,
+  INITIAL_RECONNECT_MS,
+  MAX_RECONNECT_MS,
+  OrderBookMessage,
+} from './order-book.component';
+import { OfflineService } from '../offline/offline.service';
 
 // Re-export buildLevels for direct testing (declared inline in the module)
 // We test it via the component's public signals instead.
@@ -30,6 +38,12 @@ class MockWebSocket {
   open(): void {
     this.readyState = WebSocket.OPEN;
     this.onopen?.(new Event('open'));
+  }
+
+  /** Test helper: simulate connection close */
+  triggerClose(): void {
+    this.readyState = WebSocket.CLOSED;
+    this.onclose?.({} as CloseEvent);
   }
 }
 
@@ -175,5 +189,153 @@ describe('OrderBookComponent', () => {
     fixture.detectChanges();
     expect(component.bids().length).toBe(0);
     expect(component.asks().length).toBe(0);
+  });
+
+  it('replaces quantities on delta update instead of summing and removes <= 0 levels', () => {
+    MockWebSocket.instance!.open();
+    MockWebSocket.instance!.emit({
+      type: 'snapshot',
+      bids: [
+        { price: 10, quantity: 5 },
+        { price: 9, quantity: 3 },
+      ],
+      asks: [
+        { price: 11, quantity: 4 },
+        { price: 12, quantity: 2 },
+      ],
+    } as OrderBookMessage);
+
+    MockWebSocket.instance!.emit({
+      type: 'update',
+      bids: [
+        { price: 10, quantity: 7 }, // replace 5 -> 7 (not 12)
+        { price: 9, quantity: 0 }, // remove level
+        { price: 8, quantity: 1 }, // add new level
+      ],
+      asks: [
+        { price: 11, quantity: -1 }, // remove level
+        { price: 12, quantity: 6 }, // replace 2 -> 6
+      ],
+    } as OrderBookMessage);
+    fixture.detectChanges();
+
+    expect(component.bids().map((b) => ({ p: b.price, q: b.quantity }))).toEqual([
+      { p: 10, q: 7 },
+      { p: 8, q: 1 },
+    ]);
+    expect(component.asks().map((a) => ({ p: a.price, q: a.quantity }))).toEqual([
+      { p: 12, q: 6 },
+    ]);
+  });
+});
+
+describe('OrderBookComponent URL & reconnect backoff', () => {
+  let OrigWS: typeof WebSocket;
+
+  beforeEach(() => {
+    OrigWS = window.WebSocket;
+    (window as unknown as Record<string, unknown>)['WebSocket'] =
+      MockWebSocket as unknown as typeof WebSocket;
+    MockWebSocket.instance = null;
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    (window as unknown as Record<string, unknown>)['WebSocket'] = OrigWS;
+  });
+
+  it('derives ws: URL from window.location when no token is provided', async () => {
+    await TestBed.configureTestingModule({
+      imports: [OrderBookComponent],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(OrderBookComponent);
+    fixture.detectChanges();
+
+    const expectedProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    expect(MockWebSocket.instance?.url).toBe(
+      `${expectedProtocol}//${window.location.host}/order-book`,
+    );
+  });
+
+  it('uses ORDER_BOOK_WS_URL injection token when provided', async () => {
+    await TestBed.configureTestingModule({
+      imports: [OrderBookComponent],
+      providers: [{ provide: ORDER_BOOK_WS_URL, useValue: 'wss://exchange.example/order-book' }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(OrderBookComponent);
+    fixture.detectChanges();
+
+    expect(MockWebSocket.instance?.url).toBe('wss://exchange.example/order-book');
+  });
+
+  it('uses capped exponential backoff on close and resets on open', async () => {
+    await TestBed.configureTestingModule({
+      imports: [OrderBookComponent],
+      providers: [{ provide: ORDER_BOOK_WS_URL, useValue: 'wss://exchange.example/order-book' }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(OrderBookComponent);
+    fixture.detectChanges();
+
+    // Attempt 0: 1000ms
+    const first = MockWebSocket.instance!;
+    first.triggerClose();
+    vi.advanceTimersByTime(INITIAL_RECONNECT_MS - 1);
+    expect(MockWebSocket.instance).toBe(first);
+    vi.advanceTimersByTime(1);
+    const second = MockWebSocket.instance!;
+    expect(second).not.toBe(first);
+
+    // Attempt 1: 2000ms
+    second.triggerClose();
+    vi.advanceTimersByTime(INITIAL_RECONNECT_MS * 2 - 1);
+    expect(MockWebSocket.instance).toBe(second);
+    vi.advanceTimersByTime(1);
+    const third = MockWebSocket.instance!;
+    expect(third).not.toBe(second);
+
+    // Opening resets backoff back to INITIAL_RECONNECT_MS
+    third.open();
+    third.triggerClose();
+    vi.advanceTimersByTime(INITIAL_RECONNECT_MS);
+    expect(MockWebSocket.instance).not.toBe(third);
+
+    // Cap at MAX_RECONNECT_MS after many failures
+    let current = MockWebSocket.instance!;
+    for (let i = 0; i < 8; i++) {
+      current.triggerClose();
+      vi.advanceTimersByTime(MAX_RECONNECT_MS);
+      expect(MockWebSocket.instance).not.toBe(current);
+      current = MockWebSocket.instance!;
+    }
+  });
+
+  it('pauses reconnect while offline and resumes when back online', async () => {
+    const isOffline = signal(true);
+    await TestBed.configureTestingModule({
+      imports: [OrderBookComponent],
+      providers: [
+        { provide: ORDER_BOOK_WS_URL, useValue: 'wss://exchange.example/order-book' },
+        { provide: OfflineService, useValue: { isOffline: isOffline.asReadonly() } },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(OrderBookComponent);
+    fixture.detectChanges();
+
+    const first = MockWebSocket.instance!;
+    first.triggerClose();
+
+    // Even after MAX_RECONNECT_MS, no reconnect happens while offline
+    vi.advanceTimersByTime(MAX_RECONNECT_MS * 2);
+    expect(MockWebSocket.instance).toBe(first);
+
+    // Coming back online triggers reconnect immediately
+    isOffline.set(false);
+    TestBed.flushEffects();
+    expect(MockWebSocket.instance).not.toBe(first);
   });
 });
