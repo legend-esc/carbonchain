@@ -85,17 +85,82 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public[0].id
 }
 
-resource "aws_security_group" "ecs" {
+resource "aws_eip" "nat" {
+  count  = local.is_aws ? 1 : 0
+  domain = "vpc"
+
+  tags = merge(var.tags, { Name = "${local.name_prefix}-nat-eip" })
+}
+
+resource "aws_nat_gateway" "staging" {
+  count         = local.is_aws ? 1 : 0
+  allocation_id = aws_eip.nat[0].id
+  subnet_id     = aws_subnet.public[0].id
+
+  depends_on = [aws_internet_gateway.staging]
+
+  tags = merge(var.tags, { Name = "${local.name_prefix}-nat" })
+}
+
+resource "aws_route_table" "private" {
+  count  = local.is_aws ? 1 : 0
+  vpc_id = aws_vpc.staging[0].id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.staging[0].id
+  }
+
+  tags = merge(var.tags, { Name = "${local.name_prefix}-private-rt" })
+}
+
+resource "aws_route_table_association" "private" {
+  count          = local.is_aws ? length(var.aws_availability_zones) : 0
+  subnet_id      = aws_subnet.private[count.index].id
+  route_table_id = aws_route_table.private[0].id
+}
+
+resource "aws_security_group" "alb" {
   count       = local.is_aws ? 1 : 0
-  name        = "${local.name_prefix}-ecs-sg"
-  description = "Security group for CarbonChain ECS tasks"
+  name        = "${local.name_prefix}-alb-sg"
+  description = "Security group for public HTTPS Application Load Balancer"
   vpc_id      = aws_vpc.staging[0].id
 
   ingress {
-    from_port   = var.container_port
-    to_port     = var.container_port
+    from_port   = 443
+    to_port     = 443
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = var.tags
+}
+
+resource "aws_security_group" "ecs" {
+  count       = local.is_aws ? 1 : 0
+  name        = "${local.name_prefix}-ecs-sg"
+  description = "Security group for CarbonChain ECS tasks (ALB ingress only)"
+  vpc_id      = aws_vpc.staging[0].id
+
+  ingress {
+    from_port       = var.container_port
+    to_port         = var.container_port
+    protocol        = "tcp"
+    security_groups = [aws_security_group.alb[0].id]
   }
 
   egress {
@@ -162,10 +227,12 @@ resource "aws_db_instance" "postgres" {
   username                = var.db_username
   password                = var.db_password
   db_subnet_group_name    = aws_db_subnet_group.staging[0].name
-  vpc_security_group_ids  = [aws_security_group.rds[0].id]
-  publicly_accessible     = false
-  skip_final_snapshot     = true
-  backup_retention_period = 7
+  vpc_security_group_ids    = [aws_security_group.rds[0].id]
+  publicly_accessible       = false
+  deletion_protection       = var.db_deletion_protection
+  skip_final_snapshot       = var.db_skip_final_snapshot
+  final_snapshot_identifier = var.db_skip_final_snapshot ? null : "${local.name_prefix}-postgres-final"
+  backup_retention_period   = 7
 
   tags = var.tags
 }
@@ -178,19 +245,47 @@ resource "aws_elasticache_subnet_group" "staging" {
   subnet_ids = aws_subnet.private[*].id
 }
 
-resource "aws_elasticache_cluster" "redis" {
-  count                = local.is_aws ? 1 : 0
-  cluster_id           = "${local.name_prefix}-redis"
-  engine               = "redis"
-  engine_version       = "7.1"
-  node_type            = var.aws_redis_node_type
-  num_cache_nodes      = 1
-  parameter_group_name = "default.redis7"
-  port                 = 6379
-  subnet_group_name    = aws_elasticache_subnet_group.staging[0].name
-  security_group_ids   = [aws_security_group.redis[0].id]
+resource "aws_elasticache_replication_group" "redis" {
+  count                      = local.is_aws ? 1 : 0
+  replication_group_id       = "${local.name_prefix}-redis"
+  description                = "CarbonChain Redis with encryption at rest, in transit, and auth"
+  engine                     = "redis"
+  engine_version             = "7.1"
+  node_type                  = var.aws_redis_node_type
+  num_cache_clusters         = 1
+  parameter_group_name       = "default.redis7"
+  port                       = 6379
+  at_rest_encryption_enabled = true
+  transit_encryption_enabled = true
+  auth_token                 = var.redis_auth_token != "" ? var.redis_auth_token : null
+  subnet_group_name          = aws_elasticache_subnet_group.staging[0].name
+  security_group_ids         = [aws_security_group.redis[0].id]
 
   tags = var.tags
+}
+
+# ── AWS Secrets Manager ───────────────────────────────────────────────────────
+
+resource "aws_secretsmanager_secret" "app_secrets" {
+  count                   = local.is_aws ? 1 : 0
+  name                    = "${local.name_prefix}-app-secrets"
+  recovery_window_in_days = 7
+
+  tags = var.tags
+}
+
+resource "aws_secretsmanager_secret_version" "app_secrets" {
+  count     = local.is_aws ? 1 : 0
+  secret_id = aws_secretsmanager_secret.app_secrets[0].id
+  secret_string = jsonencode({
+    DATABASE_URL          = "postgresql://${var.db_username}:${urlencode(var.db_password)}@${aws_db_instance.postgres[0].endpoint}/${var.db_name}?sslmode=require"
+    REDIS_URL             = var.redis_auth_token != "" ? "rediss://:${urlencode(var.redis_auth_token)}@${aws_elasticache_replication_group.redis[0].primary_endpoint_address}:6379" : "rediss://${aws_elasticache_replication_group.redis[0].primary_endpoint_address}:6379"
+    JWT_SECRET            = var.jwt_secret
+    ADMIN_SECRET_KEY      = var.admin_secret_key
+    ORACLE_WEBHOOK_SECRET = var.oracle_webhook_secret
+    IPFS_API_KEY          = var.ipfs_api_key
+    IPFS_SECRET_KEY       = var.ipfs_secret_key
+  })
 }
 
 # ── AWS Container Runner (ECS Fargate) ────────────────────────────────────────
@@ -229,6 +324,21 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+resource "aws_iam_role_policy" "ecs_secrets" {
+  count = local.is_aws ? 1 : 0
+  name  = "${local.name_prefix}-ecs-secrets-policy"
+  role  = aws_iam_role.ecs_task_execution[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = [aws_secretsmanager_secret.app_secrets[0].arn]
+    }]
+  })
+}
+
 resource "aws_cloudwatch_log_group" "ecs" {
   count             = local.is_aws ? 1 : 0
   name              = "/ecs/${local.name_prefix}-api"
@@ -257,11 +367,18 @@ resource "aws_ecs_task_definition" "api" {
     environment = [
       { name = "NODE_ENV", value = var.environment },
       { name = "PORT", value = tostring(var.container_port) },
-      { name = "DATABASE_HOST", value = aws_db_instance.postgres[0].address },
-      { name = "DATABASE_PORT", value = "5432" },
-      { name = "DATABASE_NAME", value = var.db_name },
-      { name = "REDIS_HOST", value = aws_elasticache_cluster.redis[0].cache_nodes[0].address },
-      { name = "REDIS_PORT", value = "6379" },
+      { name = "STELLAR_NETWORK", value = var.stellar_network },
+      { name = "STELLAR_HORIZON_URL", value = var.stellar_horizon_url },
+      { name = "STELLAR_SOROBAN_RPC", value = var.stellar_soroban_rpc },
+    ]
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets[0].arn}:DATABASE_URL::" },
+      { name = "REDIS_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets[0].arn}:REDIS_URL::" },
+      { name = "JWT_SECRET", valueFrom = "${aws_secretsmanager_secret.app_secrets[0].arn}:JWT_SECRET::" },
+      { name = "ADMIN_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets[0].arn}:ADMIN_SECRET_KEY::" },
+      { name = "ORACLE_WEBHOOK_SECRET", valueFrom = "${aws_secretsmanager_secret.app_secrets[0].arn}:ORACLE_WEBHOOK_SECRET::" },
+      { name = "IPFS_API_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets[0].arn}:IPFS_API_KEY::" },
+      { name = "IPFS_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets[0].arn}:IPFS_SECRET_KEY::" },
     ]
     logConfiguration = {
       logDriver = "awslogs"
@@ -276,6 +393,67 @@ resource "aws_ecs_task_definition" "api" {
   tags = var.tags
 }
 
+resource "aws_lb" "api" {
+  count              = local.is_aws ? 1 : 0
+  name               = "${local.name_prefix}-alb"
+  internal           = false
+  load_balancer_type = "application"
+  security_groups    = [aws_security_group.alb[0].id]
+  subnets            = aws_subnet.public[*].id
+
+  tags = var.tags
+}
+
+resource "aws_lb_target_group" "api" {
+  count       = local.is_aws ? 1 : 0
+  name        = "${local.name_prefix}-api-tg"
+  port        = var.container_port
+  protocol    = "HTTP"
+  vpc_id      = aws_vpc.staging[0].id
+  target_type = "ip"
+
+  health_check {
+    path                = "/health"
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+    timeout             = 5
+    interval            = 30
+    matcher             = "200"
+  }
+
+  tags = var.tags
+}
+
+resource "aws_lb_listener" "http_redirect" {
+  count             = local.is_aws ? 1 : 0
+  load_balancer_arn = aws_lb.api[0].arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+resource "aws_lb_listener" "https" {
+  count             = local.is_aws ? 1 : 0
+  load_balancer_arn = aws_lb.api[0].arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.acm_certificate_arn
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.api[0].arn
+  }
+}
+
 resource "aws_ecs_service" "api" {
   count           = local.is_aws ? 1 : 0
   name            = "${local.name_prefix}-api"
@@ -285,10 +463,18 @@ resource "aws_ecs_service" "api" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = aws_subnet.public[*].id
+    subnets          = aws_subnet.private[*].id
     security_groups  = [aws_security_group.ecs[0].id]
-    assign_public_ip = true
+    assign_public_ip = false
   }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.api[0].arn
+    container_name   = "api"
+    container_port   = var.container_port
+  }
+
+  depends_on = [aws_lb_listener.https]
 
   tags = var.tags
 }
@@ -334,7 +520,7 @@ resource "google_sql_database_instance" "postgres" {
   name                = "${local.name_prefix}-postgres"
   database_version    = "POSTGRES_16"
   region              = var.gcp_region
-  deletion_protection = false
+  deletion_protection = var.db_deletion_protection
 
   depends_on = [google_service_networking_connection.private_vpc_connection]
 
@@ -366,16 +552,60 @@ resource "google_sql_user" "staging" {
 # ── GCP Managed Redis (Memorystore) ───────────────────────────────────────────
 
 resource "google_redis_instance" "redis" {
-  count              = local.is_gcp ? 1 : 0
-  name               = "${local.name_prefix}-redis"
-  tier               = "BASIC"
-  memory_size_gb     = var.gcp_redis_memory_size_gb
-  region             = var.gcp_region
-  redis_version      = "REDIS_7_2"
-  authorized_network = google_compute_network.staging[0].id
-  connect_mode       = "PRIVATE_SERVICE_ACCESS"
+  count                   = local.is_gcp ? 1 : 0
+  name                    = "${local.name_prefix}-redis"
+  tier                    = "BASIC"
+  memory_size_gb          = var.gcp_redis_memory_size_gb
+  region                  = var.gcp_region
+  redis_version           = "REDIS_7_2"
+  transit_encryption_mode = "SERVER_AUTHENTICATION"
+  auth_enabled            = true
+  authorized_network      = google_compute_network.staging[0].id
+  connect_mode            = "PRIVATE_SERVICE_ACCESS"
 
   depends_on = [google_service_networking_connection.private_vpc_connection]
+}
+
+# ── GCP Secret Manager & Service Account ──────────────────────────────────────
+
+locals {
+  gcp_secret_values = local.is_gcp ? {
+    DATABASE_URL          = "postgresql://${var.db_username}:${urlencode(var.db_password)}@${google_sql_database_instance.postgres[0].private_ip_address}:5432/${var.db_name}?sslmode=require"
+    REDIS_URL             = "rediss://:${urlencode(google_redis_instance.redis[0].auth_string)}@${google_redis_instance.redis[0].host}:${google_redis_instance.redis[0].port}"
+    JWT_SECRET            = var.jwt_secret
+    ADMIN_SECRET_KEY      = var.admin_secret_key
+    ORACLE_WEBHOOK_SECRET = var.oracle_webhook_secret
+    IPFS_API_KEY          = var.ipfs_api_key
+    IPFS_SECRET_KEY       = var.ipfs_secret_key
+  } : {}
+}
+
+resource "google_service_account" "cloud_run" {
+  count        = local.is_gcp ? 1 : 0
+  account_id   = "${local.name_prefix}-run-sa"
+  display_name = "CarbonChain Cloud Run API Service Account"
+}
+
+resource "google_secret_manager_secret" "app_secrets" {
+  for_each  = local.gcp_secret_values
+  secret_id = "${local.name_prefix}-${lower(replace(each.key, "_", "-"))}"
+
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "app_secrets" {
+  for_each    = local.gcp_secret_values
+  secret      = google_secret_manager_secret.app_secrets[each.key].id
+  secret_data = each.value
+}
+
+resource "google_secret_manager_secret_iam_member" "cloud_run_access" {
+  for_each  = local.gcp_secret_values
+  secret_id = google_secret_manager_secret.app_secrets[each.key].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.cloud_run[0].email}"
 }
 
 # ── GCP Container Runner (Cloud Run v2) ───────────────────────────────────────
@@ -386,6 +616,8 @@ resource "google_cloud_run_v2_service" "api" {
   location = var.gcp_region
 
   template {
+    service_account = google_service_account.cloud_run[0].email
+
     scaling {
       min_instance_count = 1
       max_instance_count = var.desired_count
@@ -418,21 +650,32 @@ resource "google_cloud_run_v2_service" "api" {
         value = var.environment
       }
       env {
-        name  = "DATABASE_HOST"
-        value = google_sql_database_instance.postgres[0].private_ip_address
+        name  = "STELLAR_NETWORK"
+        value = var.stellar_network
       }
       env {
-        name  = "DATABASE_NAME"
-        value = var.db_name
+        name  = "STELLAR_HORIZON_URL"
+        value = var.stellar_horizon_url
       }
       env {
-        name  = "REDIS_HOST"
-        value = google_redis_instance.redis[0].host
+        name  = "STELLAR_SOROBAN_RPC"
+        value = var.stellar_soroban_rpc
       }
-      env {
-        name  = "REDIS_PORT"
-        value = tostring(google_redis_instance.redis[0].port)
+
+      dynamic "env" {
+        for_each = google_secret_manager_secret.app_secrets
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value.secret_id
+              version = "latest"
+            }
+          }
+        }
       }
     }
   }
+
+  depends_on = [google_secret_manager_secret_iam_member.cloud_run_access]
 }

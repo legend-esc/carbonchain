@@ -62,3 +62,14 @@ Compute comma-separated Redis Sentinel hosts for API configuration
 {{- end -}}
 {{- join "," $hosts -}}
 {{- end }}
+
+{{/*
+Create the name of the service account to use
+*/}}
+{{- define "carbonchain.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (include "carbonchain.fullname" .) .Values.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.name }}
+{{- end }}
+{{- end }}

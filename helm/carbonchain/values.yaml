@@ -13,7 +13,7 @@ fullnameOverride: ""
 
 serviceAccount:
   create: true
-  automount: true
+  automount: false
   annotations: {}
   name: ""
 
@@ -171,3 +171,20 @@ redisSentinel:
       limits:
         cpu: 200m
         memory: 128Mi
+
+# Prometheus Operator monitoring (ServiceMonitor & PrometheusRule)
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    path: /metrics
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}
+    rules:
+      high5xxErrorRateThreshold: 0.05
+      highLatencyP95Seconds: 0.5
+      dbPoolSaturationThreshold: 0.85
+      sorobanRpcErrorRateThreshold: 0.1
