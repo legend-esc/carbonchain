@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { BadRequestException } from '@nestjs/common';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import axios from 'axios';
+import * as dns from 'dns';
 import { createHmac } from 'crypto';
 import { WebhooksService } from './webhooks.service';
 import { WebhookFilterService } from './webhook-filter.service';
@@ -135,6 +136,22 @@ function buildMockDataSource() {
         created_at: new Date(),
       };
       return [];
+    }
+
+    // BULK DELETE deliveries before cutoff (purgeDeliveriesBefore)
+    if (
+      s.startsWith('DELETE FROM webhook_deliveries') &&
+      s.includes('created_at < $1')
+    ) {
+      const cutoff = (params as [Date])[0];
+      let deletedCount = 0;
+      for (const [id, d] of Object.entries(deliveries)) {
+        if (d.created_at < cutoff && d.status !== 'pending') {
+          delete deliveries[id];
+          deletedCount++;
+        }
+      }
+      return [[], deletedCount];
     }
 
     // SELECT pending deliveries (processQueue)
@@ -419,6 +436,64 @@ describe('WebhooksService', () => {
       await expect(
         service.validateWebhookUrl('https://example.com/hook'),
       ).resolves.toBeUndefined();
+    });
+
+    it('rejects multi-A-record DNS response when any resolved IP is private (#1546)', async () => {
+      const lookupSpy = jest
+        .spyOn(dns.promises, 'lookup')
+        .mockResolvedValueOnce([
+          { address: '93.184.216.34', family: 4 },
+          { address: '169.254.169.254', family: 4 },
+        ] as any);
+
+      await expect(
+        service.validateWebhookUrl('https://multi.example.com/hook'),
+      ).rejects.toThrow(BadRequestException);
+
+      expect(lookupSpy).toHaveBeenCalledWith('multi.example.com', { all: true });
+      lookupSpy.mockRestore();
+    });
+
+    it('accepts multi-A-record DNS response when all resolved IPs are public (#1546)', async () => {
+      const lookupSpy = jest
+        .spyOn(dns.promises, 'lookup')
+        .mockResolvedValueOnce([
+          { address: '93.184.216.34', family: 4 },
+          { address: '93.184.216.35', family: 4 },
+        ] as any);
+
+      await expect(
+        service.validateWebhookUrl('https://multi-public.example.com/hook'),
+      ).resolves.toBeUndefined();
+
+      expect(lookupSpy).toHaveBeenCalledWith('multi-public.example.com', {
+        all: true,
+      });
+      lookupSpy.mockRestore();
+    });
+
+    it('sets maxRedirects: 0 on outbound axios.post and treats 302 redirect error as failed (#1546)', async () => {
+      jest.spyOn(service, 'validateWebhookUrl').mockResolvedValue(undefined);
+      const wh = await service.registerWebhook('https://example.com/hook', [
+        'credit_submitted',
+      ]);
+      await service.triggerWebhooks('credit_submitted', { id: 'evt-redir' });
+
+      mockedAxios.post = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('Maximum number of redirects exceeded'));
+
+      await service.processQueue();
+
+      expect(mockedAxios.post).toHaveBeenCalledWith(
+        'https://example.com/hook',
+        expect.anything(),
+        expect.objectContaining({ maxRedirects: 0 }),
+      );
+      const [delivery] = Object.values(mockDs._store.deliveries);
+      expect(delivery.attempts).toBe(1);
+      expect(delivery.status).toBe('pending');
+      expect(wh.id).toBeDefined();
     });
   });
 
@@ -879,6 +954,65 @@ describe('WebhooksService', () => {
       });
 
       expect(Object.keys(mockDs._store.deliveries).length).toBe(1);
+    });
+  });
+
+  // ── #1547 — purgeDeliveriesBefore ───────────────────────────────────────────
+
+  describe('#1547 purgeDeliveriesBefore', () => {
+    it('deletes all non-pending deliveries older than cutoff and preserves pending/recent ones', async () => {
+      jest.spyOn(service, 'validateWebhookUrl').mockResolvedValue(undefined);
+      const wh = await service.registerWebhook('https://example.com/hook', [
+        'credit.retired',
+      ]);
+
+      const oldDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      const recentDate = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
+      const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+      for (let i = 0; i < 65; i++) {
+        mockDs._store.deliveries[`old-ok-${i}`] = {
+          id: `old-ok-${i}`,
+          webhook_id: wh.id,
+          event_id: `evt-${i}`,
+          event_type: 'credit.retired',
+          payload_json: '{}',
+          status: 'success',
+          attempts: 1,
+          last_attempt_at: oldDate,
+          next_retry_at: oldDate,
+          created_at: oldDate,
+        };
+      }
+      mockDs._store.deliveries['old-pending'] = {
+        id: 'old-pending',
+        webhook_id: wh.id,
+        event_id: 'evt-pend',
+        event_type: 'credit.retired',
+        payload_json: '{}',
+        status: 'pending',
+        attempts: 1,
+        last_attempt_at: oldDate,
+        next_retry_at: oldDate,
+        created_at: oldDate,
+      };
+      mockDs._store.deliveries['recent-ok'] = {
+        id: 'recent-ok',
+        webhook_id: wh.id,
+        event_id: 'evt-rec',
+        event_type: 'credit.retired',
+        payload_json: '{}',
+        status: 'success',
+        attempts: 1,
+        last_attempt_at: recentDate,
+        next_retry_at: recentDate,
+        created_at: recentDate,
+      };
+
+      const purged = await service.purgeDeliveriesBefore(cutoff);
+      expect(purged).toBe(65);
+      expect(mockDs._store.deliveries['old-pending']).toBeDefined();
+      expect(mockDs._store.deliveries['recent-ok']).toBeDefined();
     });
   });
 });

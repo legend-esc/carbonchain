@@ -22,12 +22,17 @@ import type {
 
 // ── Minimal WebhooksService stub ──────────────────────────────────────────────
 
-function makeDelivery(id: string, createdAt: Date): WebhookDelivery {
+function makeDelivery(
+  id: string,
+  createdAt: Date,
+  status: 'pending' | 'success' | 'failed' = 'success',
+): WebhookDelivery {
   return {
     id,
     webhookId: 'wh-1',
     eventId: `evt-${id}`,
-    status: 'success',
+    eventType: 'credit.retired',
+    status,
     attempts: 1,
     createdAt,
   };
@@ -39,24 +44,22 @@ function buildJanitor(
 ): {
   janitor: WebhookJanitorService;
   deleted: Set<string>;
+  store: Map<string, WebhookDelivery>;
 } {
   const store = new Map(deliveries.map((d) => [d.id, d]));
   const deleted = new Set<string>();
 
   const mockWebhooksService = {
-    getDeliveries: async () => ({
-      data: Array.from(store.values()),
-      total: store.size,
-      page: 1,
-      pageSize: 50,
-    }),
-    deleteDelivery: async (id: string) => {
-      const had = store.has(id);
-      if (had) {
-        store.delete(id);
-        deleted.add(id);
+    purgeDeliveriesBefore: async (cutoff: Date) => {
+      let count = 0;
+      for (const [id, d] of store.entries()) {
+        if (d.createdAt < cutoff && d.status !== 'pending') {
+          store.delete(id);
+          deleted.add(id);
+          count++;
+        }
       }
-      return had;
+      return count;
     },
   } as unknown as WebhooksService;
 
@@ -73,7 +76,7 @@ function buildJanitor(
     mockWebhooksService,
   );
   // Do NOT call onModuleInit here to avoid starting a real timer.
-  return { janitor, deleted };
+  return { janitor, deleted, store };
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -169,10 +172,31 @@ describe('WebhookJanitorService — purgeOld', () => {
     // Remaining deliveries count
     expect(N - deleted.size).toBe(N / 2);
   });
+
+  it('purges old rows beyond the first 50 and preserves pending deliveries (#1547)', async () => {
+    const deliveries: WebhookDelivery[] = [];
+    // 50 newest recent rows + 80 older non-pending rows + 5 older pending rows
+    for (let i = 0; i < 50; i++) {
+      deliveries.push(makeDelivery(`new-${i}`, daysAgo(1), 'success'));
+    }
+    for (let i = 0; i < 80; i++) {
+      deliveries.push(makeDelivery(`old-${i}`, daysAgo(45), 'failed'));
+    }
+    for (let i = 0; i < 5; i++) {
+      deliveries.push(makeDelivery(`pend-${i}`, daysAgo(45), 'pending'));
+    }
+
+    const { janitor, deleted, store } = buildJanitor(deliveries, 30);
+    const count = await janitor.purgeOld();
+
+    expect(count).toBe(80);
+    expect(deleted.size).toBe(80);
+    expect(store.size).toBe(55); // 50 recent + 5 pending
+  });
 });
 
 describe('WebhookJanitorService — watermark', () => {
-  it('advances watermark to the highest id deleted', async () => {
+  it('advances watermark to the cutoff ISO timestamp when rows are deleted', async () => {
     const deliveries = [
       makeDelivery('aaa', daysAgo(40)),
       makeDelivery('zzz', daysAgo(50)),
@@ -181,8 +205,8 @@ describe('WebhookJanitorService — watermark', () => {
     await janitor.purgeOld();
 
     const stats = janitor.getStats();
-    // watermark should be the lexicographically highest id deleted
-    expect(['aaa', 'zzz']).toContain(stats.watermark);
+    expect(stats.watermark).not.toBe('');
+    expect(Number.isNaN(Date.parse(stats.watermark))).toBe(false);
   });
 
   it('watermark starts empty and is set after first purge', async () => {

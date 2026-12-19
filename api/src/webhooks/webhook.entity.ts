@@ -5,6 +5,7 @@ import {
   Index,
   PrimaryGeneratedColumn,
 } from 'typeorm';
+import type { WebhookFilterCriteria } from './webhook-filter.service';
 
 /**
  * Durable store for registered webhooks. Replaces the in-memory
@@ -43,4 +44,10 @@ export class WebhookEntity {
    */
   @Column({ type: 'text', select: false })
   secret: string;
+
+  /**
+   * #1307 / #1553 — Optional event filter criteria stored as JSONB.
+   */
+  @Column({ name: 'filter_criteria', type: 'jsonb', nullable: true })
+  filterCriteria?: WebhookFilterCriteria | null;
 }
