@@ -12,7 +12,13 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiQuery,
+  ApiBearerAuth,
+} from '@nestjs/swagger';
 import type {
   Webhook,
   WebhookDelivery,
@@ -31,11 +37,12 @@ import {
   WebhookJanitorService,
   JanitorStats,
 } from '../common/webhook-janitor.service';
-import type { WebhookFilterCriteria } from './webhook-filter.service';
+import { RegisterWebhookDto } from './dto/register-webhook.dto';
 
 @ApiTags('webhooks')
+@ApiBearerAuth()
 @Controller('webhooks')
-@UseGuards(WebhookIpAllowlistGuard)
+@UseGuards(JwtAuthGuard, AdminGuard, WebhookIpAllowlistGuard)
 export class WebhooksController {
   constructor(private readonly webhooksService: WebhooksService) {}
 
@@ -68,13 +75,7 @@ export class WebhooksController {
   })
   @Post()
   async registerWebhook(
-    @Body()
-    body: {
-      url: string;
-      events: string[];
-      /** #1307 — optional delivery filter criteria. */
-      filterCriteria?: WebhookFilterCriteria;
-    },
+    @Body() body: RegisterWebhookDto,
   ): Promise<WebhookRegistrationResult> {
     return this.webhooksService.registerWebhook(
       body.url,

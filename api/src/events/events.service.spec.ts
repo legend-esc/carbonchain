@@ -73,6 +73,7 @@ describe('EventsService', () => {
           useValue: {
             get: jest.fn().mockResolvedValue(null),
             set: jest.fn().mockResolvedValue(undefined),
+            setIfAbsent: jest.fn().mockResolvedValue(true),
             del: jest.fn().mockResolvedValue(undefined),
             delPattern: jest.fn().mockResolvedValue(undefined),
             invalidateTag: jest.fn().mockResolvedValue(undefined),
@@ -119,7 +120,25 @@ describe('EventsService', () => {
   // ─── getEvents — keyset / cursor pagination (Issue #931) ───────────────
 
   describe('getEvents', () => {
-    it('returns events and a nextCursor when page is full', async () => {
+    it('returns events and a nextCursor when lookahead row is present', async () => {
+      const rows = Array.from({ length: 51 }, (_, i) => ({
+        id: `e${i}`,
+        contractId: 'C1',
+        eventType: 'CreditMinted',
+        ledger: `${100 - i}`,
+        timestamp: '1700000000',
+        data: {},
+      }));
+      const qb = makeQb(rows);
+      mockRepository.createQueryBuilder.mockReturnValue(qb);
+
+      const result = await service.getEvents();
+      expect(qb.take).toHaveBeenCalledWith(51);
+      expect(result.events).toHaveLength(50);
+      expect(result.nextCursor).toBe('e49'); // last row id of the page
+    });
+
+    it('returns null nextCursor when row count is an exact multiple of pageSize', async () => {
       const rows = Array.from({ length: 50 }, (_, i) => ({
         id: `e${i}`,
         contractId: 'C1',
@@ -133,7 +152,7 @@ describe('EventsService', () => {
 
       const result = await service.getEvents();
       expect(result.events).toHaveLength(50);
-      expect(result.nextCursor).toBe('e49'); // last row id
+      expect(result.nextCursor).toBeNull();
     });
 
     it('returns null nextCursor when page is not full', async () => {
@@ -163,12 +182,12 @@ describe('EventsService', () => {
       expect(result.nextCursor).toBeNull();
     });
 
-    it('caps page size at 200', async () => {
+    it('caps page size at 200 (requests 201 for lookahead)', async () => {
       const qb = makeQb([]);
       mockRepository.createQueryBuilder.mockReturnValue(qb);
 
       await service.getEvents(undefined, undefined, 999, 0);
-      expect(qb.take).toHaveBeenCalledWith(200);
+      expect(qb.take).toHaveBeenCalledWith(201);
     });
 
     it('applies contractId filter via andWhere', async () => {
@@ -378,6 +397,67 @@ describe('EventsService', () => {
         ledger: 41,
       });
       expect((service as any).lastLedgerCache.get('C1')).toBe(40);
+    });
+  });
+
+  describe('xdr.ScVal topic decoding, ledgerClosedAt & distributed lock (#1551)', () => {
+    it('decodes xdr.ScVal symbol and string topics via scValToNative', async () => {
+      const { xdr } = jest.requireActual<typeof import('@stellar/stellar-sdk')>(
+        '@stellar/stellar-sdk',
+      );
+      mockRepository.findOne.mockResolvedValue(null);
+      mockRepository.create.mockImplementation((e: unknown) => e);
+      mockRepository.save.mockResolvedValue(undefined);
+      mockRepository.count.mockResolvedValue(0);
+
+      (stellarService.getContractEvents as jest.Mock).mockResolvedValue([
+        {
+          id: 'scval-1',
+          contractId: 'C1',
+          ledger: 101,
+          txHash: 'tx-scval',
+          ledgerClosedAt: '2025-03-01T12:00:00Z',
+          topic: [xdr.ScVal.scvSymbol('CreditMinted')],
+          value: {},
+        },
+      ]);
+
+      await (service as any).indexContractEvents('C1');
+
+      expect(mockRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'C1-101-scval-1',
+          eventType: 'CreditMinted',
+          timestamp: Math.floor(Date.parse('2025-03-01T12:00:00Z') / 1000),
+        }),
+      );
+      expect(cacheService.invalidateTag).toHaveBeenCalledWith('credits:list');
+      expect(webhooksService.triggerWebhooks).toHaveBeenCalledWith(
+        'CreditMinted',
+        expect.objectContaining({ type: 'CreditMinted' }),
+      );
+    });
+
+    it('skips indexEvents when distributed Redis lock is already held', async () => {
+      (cacheService.setIfAbsent as jest.Mock).mockResolvedValueOnce(false);
+
+      await service.indexEvents();
+
+      expect(stellarService.getContractEvents).not.toHaveBeenCalled();
+      expect(cacheService.del).not.toHaveBeenCalled();
+    });
+
+    it('acquires and releases the distributed Redis lock around indexEvents', async () => {
+      (cacheService.setIfAbsent as jest.Mock).mockResolvedValueOnce(true);
+
+      await service.indexEvents();
+
+      expect(cacheService.setIfAbsent).toHaveBeenCalledWith(
+        'events:index:lock',
+        expect.any(Number),
+        25,
+      );
+      expect(cacheService.del).toHaveBeenCalledWith('events:index:lock');
     });
   });
 });
