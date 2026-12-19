@@ -29,21 +29,11 @@
   ],
   "dataGroups": [
     {
-      "name": "credits-api",
-      "urls": ["/api/v1/credits", "/api/v1/credits/**"],
-      "cacheConfig": {
-        "strategy": "freshness",
-        "maxSize": 100,
-        "maxAge": "5m",
-        "timeout": "10s"
-      }
-    },
-    {
       "name": "portfolio-holdings",
       "urls": ["/api/v1/credits", "/api/v1/credits/**", "/api/v1/portfolio/**"],
       "cacheConfig": {
         "strategy": "freshness",
-        "maxSize": 50,
+        "maxSize": 100,
         "maxAge": "5m",
         "timeout": "5s"
       }
@@ -59,11 +49,11 @@
       }
     },
     {
-      "name": "api-performance",
-      "urls": ["/api/v1/**"],
+      "name": "reference-data",
+      "urls": ["/api/v1/methodologies/**", "/api/v1/standards/**", "/api/v1/health"],
       "cacheConfig": {
         "strategy": "performance",
-        "maxSize": 100,
+        "maxSize": 50,
         "maxAge": "1h",
         "timeout": "10s"
       }

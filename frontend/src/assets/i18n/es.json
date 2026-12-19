@@ -1,7 +1,12 @@
 {
+  "nav.skipToMain": "Saltar al contenido principal",
+  "nav.primaryLabel": "Navegación principal",
   "nav.dashboard": "Panel",
+  "nav.portfolio": "Portafolio",
+  "nav.projects": "Proyectos",
   "nav.marketplace": "Mercado",
   "nav.retire": "Retirar",
+  "nav.admin": "Administración",
   "wallet.connect": "Conectar Billetera",
   "wallet.disconnect": "Desconectar",
   "wallet.connecting": "Conectando…",

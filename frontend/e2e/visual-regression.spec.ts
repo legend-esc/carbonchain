@@ -68,14 +68,15 @@ const MOCK_OFFERS = [
 async function setupMockEnvironment(page: Page, theme: ThemeMode): Promise<void> {
   await page.addInitScript((selectedTheme: ThemeMode) => {
     localStorage.setItem('theme', selectedTheme);
-    localStorage.setItem(
-      'auth_token',
+    sessionStorage.setItem(
+      'cc_jwt',
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhY2NvdW50IjoiR0NSWlVLTlUySjVHTFNZVFpSNE9MTzdPQkpKVkhTTVZCR0c3SVZVWjU1RlhNRkhVRENMREdRSlgiLCJleHAiOjk5OTk5OTk5OTl9.mock',
     );
     localStorage.setItem(
-      'wallet_address',
+      'cc_wallet_address',
       'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX',
     );
+    localStorage.setItem('cc_wallet_network', 'testnet');
     document.documentElement.classList.toggle('dark', selectedTheme === 'dark');
   }, theme);
 
