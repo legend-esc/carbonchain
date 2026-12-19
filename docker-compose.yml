@@ -372,12 +372,12 @@ services:
       dockerfile: frontend/Dockerfile
     restart: unless-stopped
     ports:
-      - "4200:80"
+      - "4200:8080"
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:80 || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080 || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -438,12 +438,13 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/carbonchain
       API_URL: http://api:3000
-    # Install ts-node + pg at runtime — no extra Dockerfile needed.
+      NODE_PATH: /tmp/seed-deps/node_modules
+    # Install ts-node + pg into a writable temp directory — /app is mounted :ro.
     command: >
       sh -c "
-        cd /app &&
-        npm install --no-save --quiet ts-node pg @types/pg typescript 2>/dev/null &&
-        npx ts-node --transpile-only scripts/seed-local-data.ts
+        mkdir -p /tmp/seed-deps &&
+        npm install --prefix /tmp/seed-deps --no-save --quiet ts-node pg @types/pg typescript &&
+        /tmp/seed-deps/node_modules/.bin/ts-node --transpile-only /app/scripts/seed-local-data.ts
       "
     depends_on:
       postgres:
