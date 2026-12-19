@@ -72,6 +72,13 @@ class InMemoryCacheService {
     return next;
   }
 
+  async incrWithExpire(
+    key: string,
+    ttlSeconds: number,
+  ): Promise<number> {
+    return this.increment(key, ttlSeconds);
+  }
+
   async expire(key: string, ttlSeconds: number): Promise<void> {
     const entry = this.getEntry(key);
     if (entry) {

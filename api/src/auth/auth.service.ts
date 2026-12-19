@@ -265,7 +265,9 @@ export class AuthService {
       nonce = String(nonceValue);
     }
     const nonceKey = `sep10:nonce:${nonce}`;
-    const nonceData = await this.cache.get<{ account: string }>(nonceKey);
+    // Issue #1522 — consume the nonce atomically so concurrent submissions of
+    // the same signed challenge can only succeed once.
+    const nonceData = await this.cache.getDel<{ account: string }>(nonceKey);
     if (!nonceData) {
       // Issue #1174 — replayed/unknown nonce counts as a failed attempt.
       await this.recordFailedAttemptFor(clientAccount);
@@ -283,9 +285,6 @@ export class AuthService {
         'Challenge nonce was issued for a different account',
       );
     }
-
-    // Atomically delete nonce so it cannot be reused.
-    await this.cache.del(nonceKey);
 
     // Issue #1174 — successful verification resets the failure counter.
     await this.resetFailedAttempts(clientAccount);
@@ -561,9 +560,12 @@ export class AuthService {
       return;
     }
     const failedKey = `${FAILED_ATTEMPTS_PREFIX}${account}`;
-    const current = (await this.cache.get<number>(failedKey)) ?? 0;
-    const next = current + 1;
-    await this.cache.set(failedKey, next, this.lockoutDurationSeconds);
+    // Issue #1522 — atomic increment prevents lost updates under concurrent
+    // brute-force attempts.
+    const next = await this.cache.incrWithExpire(
+      failedKey,
+      this.lockoutDurationSeconds,
+    );
 
     if (next >= this.lockoutThreshold) {
       await this.cache.set(
