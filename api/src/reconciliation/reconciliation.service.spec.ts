@@ -16,7 +16,7 @@ import { CreditEntity } from '../credits/credit.entity';
 import { StellarService } from '../stellar/stellar.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
 import { CacheService } from '../common/cache.service';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 import client from 'prom-client';
 
 // ── helpers ──────────────────────────────────────────────────────────────────

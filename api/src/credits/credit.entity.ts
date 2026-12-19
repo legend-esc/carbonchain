@@ -1,5 +1,5 @@
 import { Entity, PrimaryColumn, Column, Index } from 'typeorm';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 
 @Entity('credits')
 @Index('idx_credits_status_methodology_geography', [

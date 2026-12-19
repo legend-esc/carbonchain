@@ -1,5 +1,5 @@
 /**
- * k6 load test — GET /api/v1/credits
+ * k6 load test — GET /credits
  *
  * Scenarios:
  *   sustained  — 100 RPS for 5 minutes (steady-state read throughput baseline)
@@ -27,7 +27,7 @@ const p95Latency = new Trend('list_p95_latency', true);
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
 const DURATION_OVERRIDE = __ENV.DURATION_OVERRIDE || '';
 const JWT_TOKEN = __ENV.JWT_TOKEN || '';
-const API_BASE = `${BASE_URL}/api/v1`;
+const API_BASE = `${BASE_URL}${__ENV.API_PREFIX || ''}`;
 
 // ── Filter combinations used to simulate realistic traffic patterns ──────────
 const FILTER_COMBOS = [

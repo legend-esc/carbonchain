@@ -21,7 +21,7 @@ import {
   type ReconciliationSummary,
 } from '../reconciliation/reconciliation.service';
 import { AdminAuditEntity } from './admin-audit.entity';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 import type { Response as ExpressResponse } from 'express';
 
 /** Pull IP + UA + request-id from the Express request for audit context. */

@@ -41,7 +41,7 @@ import {
   Networks,
   rpc,
 } from '@stellar/stellar-sdk';
-import { Offer } from '../../../shared';
+import { Offer } from '@shared';
 import { CreateOfferDto } from './dto/create-offer.dto';
 import { parseCreditId } from '../common/credit-id';
 import { QuoteResult } from './dto/quote-offer.dto';

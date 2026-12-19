@@ -21,7 +21,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import axios from 'axios';
-import { ProjectProfile } from '../../../shared';
+import { ProjectProfile } from '@shared';
 import { ProjectEntity } from './project.entity';
 import type { IProjectRepository } from './project.repository';
 import { PROJECT_REPOSITORY } from './project.repository';

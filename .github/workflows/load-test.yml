@@ -87,13 +87,21 @@ jobs:
           NODE_ENV: test
           PORT: 3000
         run: |
-          cd api && node dist/main.js &
-          # Wait for the API to become ready (up to 30 s)
+          # nest build emits dist/api/src/main.js (tsconfig rootDir is the
+          # repo root so shared/ is compiled alongside api/src).
+          cd api && node dist/api/src/main.js &
+          # Wait for the API to become ready (up to 30 s); fail fast if
+          # /health never returns HTTP 200 instead of load-testing a dead API.
           for i in $(seq 1 30); do
-            curl -sf http://localhost:3000/health && break
+            if curl -sf http://localhost:3000/health > /dev/null; then
+              echo "API is healthy"
+              exit 0
+            fi
             echo "Waiting for API... ($i/30)"
             sleep 1
           done
+          echo "::error::API did not return HTTP 200 on /health within 30s"
+          exit 1
 
       # ── Install k6 ────────────────────────────────────────────────────────
       - name: Install k6
@@ -212,9 +220,9 @@ jobs:
 
             <h2>Endpoints Tested</h2>
             <ul>
-              <li><code>GET  /api/v1/credits</code></li>
-              <li><code>POST /api/v1/credits/issue</code></li>
-              <li><code>POST /api/v1/credits/:id/retire</code></li>
+              <li><code>GET  /credits</code></li>
+              <li><code>POST /credits/issue</code></li>
+              <li><code>POST /credits/:id/retire</code></li>
             </ul>
 
             <h2>Raw Results</h2>

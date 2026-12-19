@@ -1,7 +1,7 @@
 import { ExecutionContext, CallHandler } from '@nestjs/common';
 import { of } from 'rxjs';
 import { ETagCacheInterceptor } from './etag-cache.interceptor';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 
 describe('ETagCacheInterceptor', () => {
   let interceptor: ETagCacheInterceptor;

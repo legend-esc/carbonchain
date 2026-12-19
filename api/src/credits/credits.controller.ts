@@ -38,7 +38,7 @@ import { DisputeCreditDto } from './dto/dispute-credit.dto';
 import { ResolveDisputeDto } from './dto/resolve-dispute.dto';
 import { MergeCreditsDto } from './dto/merge-credits.dto';
 import { BatchStatusTransitionDto } from './dto/batch-status-transition.dto';
-import { CreditMetadata, CreditStatus, TONNES_SCALE } from '../../../shared';
+import { CreditMetadata, CreditStatus, TONNES_SCALE } from '@shared';
 import {
   DrawdownForecastService,
   DrawdownProjection,
