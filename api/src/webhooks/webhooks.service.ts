@@ -10,8 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { createHmac, randomBytes } from 'crypto';
-import { lookup as dnsLookup } from 'dns';
-import { promisify } from 'util';
+import * as dns from 'dns';
 import axios, { AxiosError } from 'axios';
 import ipRangeCheck from 'ip-range-check';
 import { Counter, Histogram, register } from 'prom-client';
@@ -20,8 +19,6 @@ import {
   type WebhookFilterCriteria,
   type FilterableEventPayload,
 } from './webhook-filter.service';
-
-const dnsLookupAsync = promisify(dnsLookup);
 
 // ── Prometheus metrics (#1184) ────────────────────────────────────────────────
 
@@ -249,20 +246,27 @@ export class WebhooksService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    let resolved: string;
+    let addresses: Array<{ address: string; family: number }>;
     try {
-      const result = await dnsLookupAsync(hostname);
-      resolved = result.address;
+      addresses = await dns.promises.lookup(hostname, { all: true });
     } catch (err) {
       throw new BadRequestException(
         `Webhook URL hostname "${hostname}" could not be resolved: ${(err as Error).message}`,
       );
     }
 
-    if (ipRangeCheck(resolved, BLOCKED_RANGES)) {
+    if (!addresses || addresses.length === 0) {
       throw new BadRequestException(
-        `Webhook URL resolves to a blocked IP address (${resolved}) — internal addresses are not allowed`,
+        `Webhook URL hostname "${hostname}" resolved to no addresses`,
       );
+    }
+
+    for (const { address } of addresses) {
+      if (ipRangeCheck(address, BLOCKED_RANGES)) {
+        throw new BadRequestException(
+          `Webhook URL resolves to a blocked IP address (${address}) — internal addresses are not allowed`,
+        );
+      }
     }
   }
 
@@ -673,6 +677,7 @@ export class WebhooksService implements OnModuleInit, OnModuleDestroy {
           'x-carbonchain-retry': String(attemptNumber),
         },
         timeout: 10_000,
+        maxRedirects: 0,
       });
 
       // #1184 — Prometheus metrics
@@ -994,6 +999,31 @@ export class WebhooksService implements OnModuleInit, OnModuleDestroy {
       failureRateByEventType,
       topFailingWebhooks,
     };
+  }
+
+  /**
+   * #1547 — Bulk-delete all non-pending delivery records older than `cutoff`.
+   * Used by WebhookJanitorService to purge expired rows in a single SQL query
+   * regardless of table size.
+   *
+   * @returns Number of rows deleted.
+   */
+  async purgeDeliveriesBefore(cutoff: Date): Promise<number> {
+    const result = await this.dataSource.query(
+      `DELETE FROM webhook_deliveries
+        WHERE created_at < $1
+          AND status != 'pending'`,
+      [cutoff],
+    );
+    // node-postgres / TypeORM returns [rows, rowCount] (or [rowCount, rows] in some mocks).
+    const rowCount = Array.isArray(result)
+      ? typeof result[1] === 'number'
+        ? result[1]
+        : typeof result[0] === 'number'
+          ? result[0]
+          : 0
+      : 0;
+    return rowCount;
   }
 
   /**

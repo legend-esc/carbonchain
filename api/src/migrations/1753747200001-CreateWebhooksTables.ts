@@ -15,8 +15,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * Run:  npx typeorm migration:run   -d src/data-source.ts
  * Undo: npx typeorm migration:revert -d src/data-source.ts
  */
-export class CreateWebhooksTables1753747200000 implements MigrationInterface {
-  name = 'CreateWebhooksTables1753747200000';
+export class CreateWebhooksTables1753747200001 implements MigrationInterface {
+  name = 'CreateWebhooksTables1753747200001';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     // ── 1. webhooks ──────────────────────────────────────────────────────────

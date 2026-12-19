@@ -120,17 +120,10 @@ export class WebhookJanitorService implements OnModuleInit, OnModuleDestroy {
         Date.now() - this.retentionDays * 24 * 60 * 60 * 1000,
       );
 
-      const all = await this.webhooksService.getDeliveries();
-      const toDelete = all.data.filter((d) => d.createdAt < cutoff);
+      deleted = await this.webhooksService.purgeDeliveriesBefore(cutoff);
 
-      for (const delivery of toDelete) {
-        await this.webhooksService.deleteDelivery(delivery.id);
-        deleted++;
-
-        // Advance watermark to the highest id encountered.
-        if (!this.watermark || delivery.id > this.watermark) {
-          this.watermark = delivery.id;
-        }
+      if (deleted > 0) {
+        this.watermark = cutoff.toISOString();
       }
 
       this.lastPurgedCount = deleted;
