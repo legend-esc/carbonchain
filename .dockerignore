@@ -1,0 +1,15 @@
+.git
+.github
+node_modules
+api/node_modules
+frontend/node_modules
+api/dist
+frontend/dist
+api/coverage
+frontend/coverage
+contracts/target
+.env
+.env.*
+!.env.example
+!api/.env.example
+*.log

@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       contracts: ${{ steps.filter.outputs.contracts }}
+      helm: ${{ steps.filter.outputs.helm }}
+      terraform: ${{ steps.filter.outputs.terraform }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
@@ -28,6 +30,12 @@ jobs:
               - 'scripts/deploy-testnet.sh'
               - 'scripts/smoke-test.sh'
               - 'scripts/contract-ids.testnet.json'
+              - '.github/workflows/ci.yml'
+            helm:
+              - 'helm/carbonchain/**'
+              - '.github/workflows/ci.yml'
+            terraform:
+              - 'terraform/**'
               - '.github/workflows/ci.yml'
   # ── Issue #972 ─────────────────────────────────────────────────────────────
   # Build WASM exactly once and upload as an artifact. All downstream jobs that
@@ -544,4 +552,35 @@ jobs:
 
           npx @sentry/cli@2 releases finalize "$RELEASE" \
             --org "$SENTRY_ORG" --project "$SENTRY_PROJECT"
+
+  # ── Issue #1596 ─────────────────────────────────────────────────────────────
+  # Lint and render Helm charts when helm/carbonchain/** changes.
+  helm:
+    name: Helm Chart (lint & template)
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.helm == 'true'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Lint Helm chart
+        run: helm lint helm/carbonchain
+      - name: Render Helm templates
+        run: helm template carbonchain helm/carbonchain
+
+  # ── Issue #1596 ─────────────────────────────────────────────────────────────
+  # Check Terraform formatting and validate configuration when terraform/** changes.
+  terraform:
+    name: Terraform (fmt & validate)
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.terraform == 'true'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive terraform/
+      - name: Initialize & validate Terraform
+        working-directory: terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
 

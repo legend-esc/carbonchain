@@ -8,7 +8,26 @@ updates:
       day: "monday"
     open-pull-requests-limit: 10
     reviewers:
-      - "carbonchain/maintainers"
+      - "legend-esc"
+    labels:
+      - "dependencies"
+      - "infrastructure"
+      - "security"
+
+  # Root tooling (husky, commitlint, lint-staged)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 10
+    groups:
+      security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
+    reviewers:
+      - "legend-esc"
     labels:
       - "dependencies"
       - "infrastructure"
@@ -27,7 +46,7 @@ updates:
         patterns:
           - "*"
     reviewers:
-      - "carbonchain/maintainers"
+      - "legend-esc"
     labels:
       - "dependencies"
       - "infrastructure"
@@ -46,11 +65,50 @@ updates:
         patterns:
           - "*"
     reviewers:
-      - "carbonchain/maintainers"
+      - "legend-esc"
     labels:
       - "dependencies"
       - "infrastructure"
       - "security"
+
+  # Docker (API)
+  - package-ecosystem: "docker"
+    directory: "/api"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "legend-esc"
+    labels:
+      - "dependencies"
+      - "infrastructure"
+
+  # Docker (Frontend)
+  - package-ecosystem: "docker"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "legend-esc"
+    labels:
+      - "dependencies"
+      - "infrastructure"
+
+  # Terraform infrastructure
+  - package-ecosystem: "terraform"
+    directory: "/terraform"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "legend-esc"
+    labels:
+      - "dependencies"
+      - "infrastructure"
 
   # GitHub Actions
   - package-ecosystem: "github-actions"
@@ -60,7 +118,7 @@ updates:
       day: "monday"
     open-pull-requests-limit: 5
     reviewers:
-      - "carbonchain/maintainers"
+      - "legend-esc"
     labels:
       - "dependencies"
       - "infrastructure"
