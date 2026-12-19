@@ -67,7 +67,7 @@ wait_for_tx() {
     status=$(stellar tx status \
       --network testnet \
       --id "$tx_hash" 2>/dev/null \
-      | grep -oP '"status"\s*:\s*"\K[^"]+' \
+      | sed -nE 's/.*"status"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' \
       | head -1 \
       || echo "NOT_FOUND")
 
@@ -166,7 +166,7 @@ log "Horizon URL : $HORIZON_URL"
 
 # Derive the admin public key from the secret key
 ADMIN_ADDRESS=$(stellar keys address "$ADMIN_SECRET_KEY" 2>/dev/null || \
-  stellar keys show --secret-key "$ADMIN_SECRET_KEY" 2>/dev/null | grep -oP 'G[A-Z0-9]{55}' | head -1)
+  stellar keys show --secret-key "$ADMIN_SECRET_KEY" 2>/dev/null | grep -oE 'G[A-Z0-9]{55}' | head -1)
 [[ -n "$ADMIN_ADDRESS" ]] || fail "Could not derive admin address from ADMIN_SECRET_KEY"
 log "Admin address: $ADMIN_ADDRESS"
 
@@ -281,7 +281,7 @@ pass "credit_registry.submit_credit() returned credit ID: $CREDIT_ID"
 log "Fetching the submitted credit"
 CREDIT_STATUS=$(invoke "$CREDIT_REGISTRY_ID" get_credit --credit-id "$CREDIT_ID" | \
   python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('status','unknown'))" 2>/dev/null || \
-  invoke "$CREDIT_REGISTRY_ID" get_credit --credit-id "$CREDIT_ID" | grep -oP '"status":\s*"\K[^"]+' | head -1)
+  invoke "$CREDIT_REGISTRY_ID" get_credit --credit-id "$CREDIT_ID" | sed -nE 's/.*"status"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1)
 [[ -n "$CREDIT_STATUS" ]] || fail "credit_registry.get_credit() returned no status"
 pass "credit_registry.get_credit() status = $CREDIT_STATUS"
 

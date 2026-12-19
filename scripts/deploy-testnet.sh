@@ -5,6 +5,19 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTRACTS_FILE="$SCRIPT_DIR/contract-ids.testnet.json"
+SKIP_SMOKE_TESTS="${SKIP_SMOKE_TESTS:-false}"
+
+for arg in "$@"; do
+  case "$arg" in
+    --skip-smoke-tests)
+      SKIP_SMOKE_TESTS="true"
+      ;;
+    *)
+      echo "❌ Unknown argument: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
 
 # Pinned stellar-cli version — update this when upgrading the CLI.
 REQUIRED_STELLAR_CLI_VERSION="26.1.0"
@@ -36,7 +49,7 @@ if ! command -v stellar &>/dev/null; then
     fail "stellar CLI not found. Install with: cargo install --locked stellar-cli@${REQUIRED_STELLAR_CLI_VERSION} --features opt"
 fi
 
-INSTALLED_VERSION=$(stellar --version 2>&1 | grep -oP '\d+\.\d+\.\d+' | head -1)
+INSTALLED_VERSION=$(stellar --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
 if [[ "$INSTALLED_VERSION" != "$REQUIRED_STELLAR_CLI_VERSION" ]]; then
     fail "stellar-cli version mismatch: required ${REQUIRED_STELLAR_CLI_VERSION}, found ${INSTALLED_VERSION:-unknown}. Install with: cargo install --locked stellar-cli@${REQUIRED_STELLAR_CLI_VERSION} --features opt"
 fi
@@ -46,7 +59,7 @@ log "stellar-cli ${INSTALLED_VERSION} ✓"
 [[ -n "${ADMIN_SECRET_KEY:-}" ]] || fail "ADMIN_SECRET_KEY is not set"
 
 ADMIN_ADDRESS=$(stellar keys address "$ADMIN_SECRET_KEY" 2>/dev/null || \
-  stellar keys show --secret-key "$ADMIN_SECRET_KEY" 2>/dev/null | grep -oP 'G[A-Z0-9]{55}' | head -1)
+  stellar keys show --secret-key "$ADMIN_SECRET_KEY" 2>/dev/null | grep -oE 'G[A-Z0-9]{55}' | head -1)
 [[ -n "$ADMIN_ADDRESS" ]] || fail "Could not derive admin address from ADMIN_SECRET_KEY"
 
 log "Deploying CarbonChain to Stellar Testnet..."
@@ -180,7 +193,11 @@ log "Source with: source $ENV_FILE"
 
 # ── 6. Run smoke tests ────────────────────────────────────────────────────────
 
-log "Running post-deploy smoke tests..."
-"$SCRIPT_DIR/smoke-test.sh" "$CONTRACTS_FILE"
+if [[ "$SKIP_SMOKE_TESTS" != "true" ]]; then
+  log "Running post-deploy smoke tests..."
+  "$SCRIPT_DIR/smoke-test.sh" "$CONTRACTS_FILE"
+else
+  log "Skipping post-deploy smoke tests (SKIP_SMOKE_TESTS=true)"
+fi
 
 log "Deployment complete! ✅"
