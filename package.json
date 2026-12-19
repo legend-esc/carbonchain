@@ -16,7 +16,7 @@
     "test:chaos:redis": "TOXIPROXY_HOST=${TOXIPROXY_HOST:-localhost} npx jest api/test/chaos/redis-partition.spec.ts --testEnvironment node --forceExit"
   },
   "devDependencies": {
-    "@commitlint/cli": "19.8.1",
+    "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "19.8.1",
     "husky": "9.1.7",
     "lint-staged": "15.5.2",
