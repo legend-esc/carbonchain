@@ -244,7 +244,7 @@ jobs:
           path: contracts/coverage.lcov
       - name: Upload coverage to Codecov (contracts)
         if: ${{ secrets.CODECOV_TOKEN != '' }}
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: contracts/coverage.lcov
@@ -369,7 +369,7 @@ jobs:
           path: api/coverage
       - name: Upload coverage to Codecov (api)
         if: ${{ secrets.CODECOV_TOKEN != '' }}
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: api/coverage/lcov.info
@@ -560,7 +560,7 @@ jobs:
         run: cd frontend && npm run test:ci
       - name: Upload coverage to Codecov (frontend)
         if: ${{ secrets.CODECOV_TOKEN != '' }}
-        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: frontend/coverage/lcov.info
