@@ -10,6 +10,7 @@ import { VerifiersModule } from '../verifiers/verifiers.module';
 import { AuthModule } from '../auth/auth.module';
 import { RetirementModule } from '../retirement/retirement.module';
 import { StellarModule } from '../stellar/stellar.module';
+import { ReconciliationModule } from '../reconciliation/reconciliation.module';
 
 @Module({
   imports: [
@@ -19,6 +20,7 @@ import { StellarModule } from '../stellar/stellar.module';
     AuthModule,
     RetirementModule,
     StellarModule,
+    ReconciliationModule,
   ],
   controllers: [AdminController],
   providers: [AdminService, AdminGuard, ReportsService],

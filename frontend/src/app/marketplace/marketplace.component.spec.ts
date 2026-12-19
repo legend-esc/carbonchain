@@ -7,6 +7,7 @@ import { ApiService } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { ToastService } from '../core/services/toast.service';
+import { CurrencyStateService, CURRENCY_STORAGE_KEY } from '../shared/services/currency-state.service';
 import { Offer } from '@shared';
 
 /** Stub WebSocket so OrderBookComponent inside MarketplaceComponent does not
@@ -185,8 +186,7 @@ describe('MarketplaceComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    component.filters.methodology = 'REDD+';
-    component.applyFilters();
+    component.onSelectFilterChange('methodology', 'REDD+');
     fixture.detectChanges();
     await fixture.whenStable();
 
@@ -201,21 +201,25 @@ describe('MarketplaceComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    component.filters.methodology = 'REDD+';
-    component.applyFilters();
+    component.onSelectFilterChange('methodology', 'REDD+');
     fixture.detectChanges();
     await fixture.whenStable();
     expect(component.visibleOffers().length).toBe(1);
 
-    component.resetFilters();
+    const resetBtn = fixture.nativeElement.querySelector('.filter-reset') as HTMLButtonElement;
+    expect(resetBtn.disabled).toBe(false);
+    resetBtn.click();
     fixture.detectChanges();
     await fixture.whenStable();
+    fixture.detectChanges();
+
     expect(component.visibleOffers().length).toBe(3);
+    expect(component.hasActiveFilters()).toBe(false);
+    expect(resetBtn.disabled).toBe(true);
   });
 
   it('hasActiveFilters returns true when filters are set', () => {
-    component.filters.methodology = 'VCS';
-    component.applyFilters();
+    component.filters.update((f) => ({ ...f, methodology: 'VCS' }));
     expect(component.hasActiveFilters()).toBe(true);
   });
 
@@ -304,5 +308,22 @@ describe('MarketplaceComponent', () => {
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).not.toContain('Credit ID');
+  });
+
+  it('dynamically reformats offer prices when currency changes', () => {
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
+    const currencyState = TestBed.inject(CurrencyStateService);
+    currencyState.setCurrency('XLM');
+    fixture.detectChanges();
+
+    const initialText = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(initialText).toContain('XLM');
+
+    currencyState.setCurrency('USD');
+    fixture.detectChanges();
+
+    const updatedText = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(updatedText).toContain('$');
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
   });
 });

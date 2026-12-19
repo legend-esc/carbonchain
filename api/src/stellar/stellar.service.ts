@@ -183,6 +183,7 @@ export class StellarService implements OnModuleInit {
 
   onModuleInit() {
     const configHorizonUrl =
+      this.configService.get<string>('STELLAR_HORIZON_URL') ||
       this.configService.get<string>('HORIZON_URL') ||
       'https://horizon-testnet.stellar.org';
 
@@ -194,6 +195,7 @@ export class StellarService implements OnModuleInit {
       this.rpcCircuitBreakerService?.getActiveUrl() ?? configHorizonUrl;
 
     const sorobanRpcUrl =
+      this.configService.get<string>('STELLAR_SOROBAN_RPC') ||
       this.configService.get<string>('SOROBAN_RPC_URL') ||
       'https://soroban-testnet.stellar.org';
     const network = this.configService.get<string>(

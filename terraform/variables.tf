@@ -83,6 +83,18 @@ variable "aws_db_instance_class" {
   default     = "db.t4g.micro"
 }
 
+variable "db_deletion_protection" {
+  description = "Enable deletion protection on the managed PostgreSQL instance."
+  type        = bool
+  default     = true
+}
+
+variable "db_skip_final_snapshot" {
+  description = "Skip final RDS snapshot on deletion (set false in staging/production)."
+  type        = bool
+  default     = false
+}
+
 variable "gcp_db_tier" {
   description = "Cloud SQL PostgreSQL machine tier."
   type        = string
@@ -101,6 +113,74 @@ variable "gcp_redis_memory_size_gb" {
   description = "Memorystore Redis instance capacity in GiB."
   type        = number
   default     = 1
+}
+
+variable "redis_auth_token" {
+  description = "Auth token for AWS ElastiCache Redis (16-128 printable ASCII chars, no spaces/quotes/@)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+# ── Application Secrets & Stellar Config (env-validation.ts) ──────────────────
+
+variable "jwt_secret" {
+  description = "JWT signing secret (minimum 32 characters)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "admin_secret_key" {
+  description = "Admin API secret key."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "oracle_webhook_secret" {
+  description = "Oracle webhook HMAC secret (minimum 16 characters)."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "ipfs_api_key" {
+  description = "IPFS pinning service API key."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "ipfs_secret_key" {
+  description = "IPFS pinning service secret key."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "stellar_network" {
+  description = "Stellar network (testnet, mainnet, public, or futurenet)."
+  type        = string
+  default     = "testnet"
+}
+
+variable "stellar_horizon_url" {
+  description = "Stellar Horizon API URL."
+  type        = string
+  default     = "https://horizon-testnet.stellar.org"
+}
+
+variable "stellar_soroban_rpc" {
+  description = "Stellar Soroban RPC URL."
+  type        = string
+  default     = "https://soroban-testnet.stellar.org"
+}
+
+variable "acm_certificate_arn" {
+  description = "ACM TLS certificate ARN for the AWS HTTPS ALB listener."
+  type        = string
+  default     = ""
 }
 
 # ── Container Runner (ECS / Cloud Run) ────────────────────────────────────────

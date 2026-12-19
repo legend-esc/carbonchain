@@ -9,7 +9,7 @@ import {
   FormControl,
   Validators,
 } from '@angular/forms';
-import { Router } from '@angular/router';
+import { Router, ActivatedRoute } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { CreditMetadata, CreditStatus } from '@shared';
 import { AuthService } from '../core/services/auth.service';
@@ -42,52 +42,186 @@ export function multipleOf100kValidator(): ValidatorFn {
     <div class="retire-wizard">
       <nav aria-label="Retirement wizard">
         <h1>{{ 'retire.title' | translate }}</h1>
+        <ol class="wizard-steps">
+          <li [class.active]="currentStep() === 1" [class.done]="currentStep() > 1">
+            1. {{ stepLabel(1) }}
+          </li>
+          <li [class.active]="currentStep() === 2" [class.done]="currentStep() > 2">
+            2. {{ stepLabel(2) }}
+          </li>
+          <li [class.active]="currentStep() === 3">3. {{ stepLabel(3) }}</li>
+        </ol>
       </nav>
-      <section aria-labelledby="wizard-title">
-        <h2 id="wizard-title">{{ stepLabel(currentStep()) }}</h2>
-        <p>Retire component - minimal version</p>
-        <span aria-live="polite" role="status">{{ stepAnnouncement() }}</span>
-        @if (signingError()) {
-          <p role="alert">{{ signingError() }}</p>
-        }
-        <table>
-          <caption>
-            Credit selection
-          </caption>
-          @for (credit of activeCredits(); track credit.id) {
-            <tr>
-              <td>
-                <label>
-                  <input
-                    type="checkbox"
-                    [checked]="isSelected(credit)"
-                    (change)="toggleCredit(credit)"
-                  />
-                  {{ credit.id }}
-                </label>
-              </td>
-            </tr>
-          }
-          @if (activeCredits().length === 0) {
-            <tr>
-              <td>
-                <label>
-                  <input
-                    type="checkbox"
-                    (change)="
-                      selectedCredits.update((l) => (l.length === 0 ? [store.credits()[0]] : []))
-                    "
-                  />
-                  Select credit
-                </label>
-              </td>
-            </tr>
-          }
-        </table>
-        <div class="step-actions">
-          <button class="btn btn-primary" type="button" (click)="nextStep(2)">Next</button>
+
+      <span class="sr-only" aria-live="polite" role="status">{{ stepAnnouncement() }}</span>
+
+      @if (draftNotice()) {
+        <div class="notice notice--warning" role="status">
+          <span>{{ draftNotice() }}</span>
+          <button type="button" class="btn-link" (click)="draftNotice.set(null)">Dismiss</button>
         </div>
-      </section>
+      }
+
+      @if (draftRestored()) {
+        <div class="notice notice--info" role="status">
+          <span>Your previous retirement draft was restored.</span>
+          <button type="button" class="btn-link" (click)="discardDraft()">Discard draft</button>
+        </div>
+      }
+
+      @if (wallet.networkMismatch()) {
+        <div class="notice notice--error" role="alert">
+          Your wallet is on a different network than {{ expectedNetwork }}. Please switch networks in
+          Freighter before retiring.
+        </div>
+      }
+
+      @if (signingError()) {
+        <p class="error-banner" role="alert">{{ signingError() }}</p>
+      }
+
+      @if (statusMessage()) {
+        <p class="status-banner" role="status">{{ statusMessage() }}</p>
+      }
+
+      @if (currentStep() === 1) {
+        <section class="step-panel" aria-labelledby="wizard-title">
+          <h2 id="wizard-title">{{ stepLabel(1) }}</h2>
+
+          @if (store.isLoading()) {
+            <p class="status">Loading your credits…</p>
+          } @else {
+            <table class="credit-table">
+              <caption>
+                Credit selection
+              </caption>
+              <thead>
+                <tr>
+                  <th>
+                    <label class="select-all">
+                      <input
+                        type="checkbox"
+                        [checked]="allSelected()"
+                        [disabled]="activeCredits().length === 0"
+                        (change)="toggleSelectAll()"
+                        aria-label="Select all active credits"
+                      />
+                      Select all
+                    </label>
+                  </th>
+                  <th>Vintage</th>
+                  <th>Methodology</th>
+                  <th>Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (credit of activeCredits(); track credit.id) {
+                  <tr>
+                    <td>
+                      <label>
+                        <input
+                          type="checkbox"
+                          [checked]="isSelected(credit)"
+                          (change)="toggleCredit(credit)"
+                          [attr.aria-label]="'Select credit ' + credit.id"
+                        />
+                        <span class="mono">{{ credit.id }}</span>
+                      </label>
+                    </td>
+                    <td>{{ credit.vintage_year }}</td>
+                    <td>{{ credit.methodology }}</td>
+                    <td>{{ formatTonnes(credit.tonnes) }}</td>
+                  </tr>
+                } @empty {
+                  <tr>
+                    <td colspan="4" class="status">
+                      No active credits available to retire in your connected wallet.
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+
+            @if (activeCredits().length > 0) {
+              <div class="selection-summary">
+                Selected: <strong>{{ selectedCredits().length }}</strong> credit(s) —
+                <strong>{{ formatTonnes(totalSelectedTonnes()) }}</strong>
+              </div>
+            }
+          }
+
+          <div class="step-actions">
+            <button
+              class="btn btn-primary"
+              type="button"
+              (click)="nextStep(2)"
+              [disabled]="selectedCredits().length === 0"
+            >
+              Next
+            </button>
+          </div>
+        </section>
+      }
+
+      @if (currentStep() === 2) {
+        <section class="step-panel" aria-labelledby="wizard-title">
+          <h2 id="wizard-title">{{ stepLabel(2) }}</h2>
+
+          <div class="form-field">
+            <label for="retire-reason">Retirement Reason</label>
+            <textarea
+              id="retire-reason"
+              rows="3"
+              [formControl]="reasonControl"
+              placeholder="e.g. 2024 Scope 3 emissions offset"
+              [attr.aria-invalid]="reasonControl.invalid && reasonControl.touched ? 'true' : null"
+            ></textarea>
+            @if (reasonControl.invalid && reasonControl.touched) {
+              <span class="field-error" role="alert">A retirement reason is required.</span>
+            }
+          </div>
+
+          <div class="step-actions">
+            <button class="btn btn-outline" type="button" (click)="nextStep(1)">Back</button>
+            <button
+              class="btn btn-primary"
+              type="button"
+              (click)="nextStep(3)"
+              [disabled]="reasonControl.invalid"
+            >
+              Next
+            </button>
+          </div>
+        </section>
+      }
+
+      @if (currentStep() === 3) {
+        <section class="step-panel" aria-labelledby="wizard-title">
+          <h2 id="wizard-title">{{ stepLabel(3) }}</h2>
+
+          <dl class="confirm-summary">
+            <dt>Credits</dt>
+            <dd>{{ selectedCredits().length }} credit(s)</dd>
+            <dt>Total Tonnes</dt>
+            <dd>{{ formatTonnes(totalSelectedTonnes()) }}</dd>
+            <dt>Reason</dt>
+            <dd>{{ reasonControl.value }}</dd>
+          </dl>
+
+          <div class="step-actions">
+            <button class="btn btn-outline" type="button" (click)="nextStep(2)">Back</button>
+            <button class="btn btn-outline" type="button" (click)="reset()">Reset</button>
+            <button
+              class="btn btn-primary"
+              type="button"
+              (click)="submit()"
+              [disabled]="submitting() || !canSubmit()"
+            >
+              {{ submitting() ? 'Submitting…' : 'Retire Credits' }}
+            </button>
+          </div>
+        </section>
+      }
     </div>
   `,
   styles: [
@@ -98,7 +232,132 @@ export function multipleOf100kValidator(): ValidatorFn {
         padding: 1.5rem 1rem;
       }
       h1 {
-        margin-bottom: 1.5rem;
+        margin-bottom: 1rem;
+      }
+      .wizard-steps {
+        display: flex;
+        gap: 1rem;
+        list-style: none;
+        padding: 0;
+        margin: 0 0 1.5rem;
+        font-size: 0.875rem;
+        color: var(--text-muted, #666);
+      }
+      .wizard-steps li.active {
+        font-weight: 700;
+        color: var(--accent, #2e7d32);
+      }
+      .wizard-steps li.done {
+        color: var(--text, #1a1a2e);
+      }
+      .step-panel {
+        background: var(--surface, #f9f9f9);
+        border: 1px solid var(--border, #ddd);
+        border-radius: 8px;
+        padding: 1.5rem;
+      }
+      .credit-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 1rem;
+      }
+      .credit-table th,
+      .credit-table td {
+        text-align: left;
+        padding: 0.5rem;
+        border-bottom: 1px solid var(--border, #e0e0e0);
+      }
+      .form-field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        margin-bottom: 1rem;
+      }
+      .form-field textarea {
+        padding: 0.6rem;
+        border: 1px solid var(--border, #ccc);
+        border-radius: 6px;
+        font-size: 0.95rem;
+      }
+      .confirm-summary {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 0.4rem 1rem;
+        margin-bottom: 1.25rem;
+      }
+      .confirm-summary dt {
+        font-weight: 600;
+      }
+      .confirm-summary dd {
+        margin: 0;
+      }
+      .step-actions {
+        display: flex;
+        gap: 0.75rem;
+        justify-content: flex-end;
+        margin-top: 1.25rem;
+      }
+      .notice {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 0.65rem 0.9rem;
+        border-radius: 6px;
+        margin-bottom: 1rem;
+        font-size: 0.875rem;
+      }
+      .notice--info {
+        background: #e3f2fd;
+        color: #0d47a1;
+      }
+      .notice--warning {
+        background: #fff3e0;
+        color: #e65100;
+      }
+      .notice--error,
+      .error-banner {
+        background: #ffebee;
+        color: #c62828;
+        padding: 0.65rem 0.9rem;
+        border-radius: 6px;
+      }
+      .field-error {
+        color: #c62828;
+        font-size: 0.8rem;
+      }
+      .btn {
+        padding: 0.55rem 1.2rem;
+        border-radius: 6px;
+        cursor: pointer;
+        font-weight: 600;
+        border: 1px solid transparent;
+      }
+      .btn-primary {
+        background: var(--accent, #4caf50);
+        color: #fff;
+      }
+      .btn-primary:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      .btn-outline {
+        background: transparent;
+        border-color: var(--border, #ccc);
+      }
+      .btn-link {
+        background: none;
+        border: none;
+        color: inherit;
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
       }
     `,
   ],
@@ -110,6 +369,7 @@ export class RetireComponent implements OnInit {
   protected readonly store = inject(CreditStore);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute, { optional: true });
   protected readonly draftStore = inject(RetireDraftStore);
   private readonly i18n = inject(TranslationService);
 
@@ -165,6 +425,36 @@ export class RetireComponent implements OnInit {
     if (pk && this.auth.isAuthenticated()) {
       await this.store.loadByOwner(pk);
     }
+    this.restoreDraft();
+    this.applyQueryParams();
+  }
+
+  private applyQueryParams(): void {
+    const params = this.route?.snapshot?.queryParamMap;
+    if (!params) return;
+
+    const creditId = params.get('creditId');
+    const tonnesParam = params.get('tonnes');
+
+    if (creditId) {
+      const match = this.activeCredits().find((c) => c.id === creditId);
+      if (match) {
+        this.selectedCredits.set([match]);
+        this.tonnesControl.setValue(Number(match.tonnes));
+      }
+    }
+
+    if (tonnesParam) {
+      const parsed = Number(tonnesParam);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const microTonnes = parsed < 100_000 ? Math.round(parsed * 1_000_000) : parsed;
+        this.tonnesControl.setValue(microTonnes);
+        if (!creditId && this.selectedCredits().length === 0 && this.activeCredits().length > 0) {
+          const exact = this.activeCredits().find((c) => Number(c.tonnes) === microTonnes);
+          this.selectedCredits.set([exact ?? this.activeCredits()[0]]);
+        }
+      }
+    }
   }
 
   stepLabel(step: WizardStep): string {
@@ -218,9 +508,8 @@ export class RetireComponent implements OnInit {
   }
 
   async nextStep(step: WizardStep): Promise<void> {
-    if (step === 1 && this.activeCredits().length === 0) return;
-    if (step === 2 && this.reasonControl.invalid) return;
-    if (step === 3 && this.reasonControl.invalid) return;
+    if (step === 2 && this.selectedCredits().length === 0) return;
+    if (step === 3 && (this.selectedCredits().length === 0 || this.reasonControl.invalid)) return;
     this.currentStep.set(step);
   }
 
@@ -230,7 +519,10 @@ export class RetireComponent implements OnInit {
     this.draftStore.save({
       step: this.currentStep(),
       credits,
-      tonnes: String(this.tonnesControl.value ?? 0),
+      tonnes:
+        credits.length === 1
+          ? credits[0].tonnes
+          : String(this.tonnesControl.value || this.totalSelectedTonnes()),
       reason: this.reasonControl.value ?? '',
     });
   }

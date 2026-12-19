@@ -1,7 +1,12 @@
 {
+  "nav.skipToMain": "Aller au contenu principal",
+  "nav.primaryLabel": "Navigation principale",
   "nav.dashboard": "Tableau de bord",
+  "nav.portfolio": "Portefeuille",
+  "nav.projects": "Projets",
   "nav.marketplace": "Marché",
   "nav.retire": "Retirer",
+  "nav.admin": "Administration",
   "wallet.connect": "Connecter le portefeuille",
   "wallet.disconnect": "Déconnecter",
   "wallet.connecting": "Connexion…",

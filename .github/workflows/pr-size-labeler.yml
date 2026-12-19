@@ -1,7 +1,8 @@
 name: PR Size Labeler
 
+# Safe to use pull_request_target: this workflow never checks out PR code.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -14,11 +15,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Calculate diff size, apply label, and warn on large PRs
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const pull_number = context.payload.pull_request.number;
+
+            async function safeWrite(actionName, fn) {
+              try {
+                return await fn();
+              } catch (err) {
+                if (err.status === 403) {
+                  core.warning(`Skipping ${actionName}: insufficient permissions (403)`);
+                  return null;
+                }
+                throw err;
+              }
+            }
 
             const EXCLUDED_EXACT = new Set([
               'package-lock.json',
@@ -76,13 +89,17 @@ jobs:
               await github.rest.issues.getLabel({ owner, repo, name: target.name });
             } catch (err) {
               if (err.status === 404) {
-                await github.rest.issues.createLabel({
-                  owner,
-                  repo,
-                  name: target.name,
-                  color: target.color,
-                  description: target.description,
-                });
+                await safeWrite('createLabel', () =>
+                  github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name: target.name,
+                    color: target.color,
+                    description: target.description,
+                  }),
+                );
+              } else if (err.status === 403) {
+                core.warning('Skipping getLabel: insufficient permissions (403)');
               } else {
                 throw err;
               }
@@ -98,22 +115,26 @@ jobs:
             const sizeLabelNames = new Set(SIZE_LABELS.map((l) => l.name));
             for (const label of currentLabels) {
               if (sizeLabelNames.has(label.name) && label.name !== target.name) {
-                await github.rest.issues.removeLabel({
-                  owner,
-                  repo,
-                  issue_number: pull_number,
-                  name: label.name,
-                });
+                await safeWrite('removeLabel', () =>
+                  github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: pull_number,
+                    name: label.name,
+                  }),
+                );
               }
             }
 
             if (!currentLabels.some((l) => l.name === target.name)) {
-              await github.rest.issues.addLabels({
-                owner,
-                repo,
-                issue_number: pull_number,
-                labels: [target.name],
-              });
+              await safeWrite('addLabels', () =>
+                github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pull_number,
+                  labels: [target.name],
+                }),
+              );
             }
 
             // Post or update polite reminder if lines > 500
@@ -139,25 +160,31 @@ jobs:
               ].join('\n');
 
               if (existingComment) {
-                await github.rest.issues.updateComment({
+                await safeWrite('updateComment', () =>
+                  github.rest.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: existingComment.id,
+                    body,
+                  }),
+                );
+              } else {
+                await safeWrite('createComment', () =>
+                  github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: pull_number,
+                    body,
+                  }),
+                );
+              }
+            } else if (existingComment) {
+              await safeWrite('updateComment', () =>
+                github.rest.issues.updateComment({
                   owner,
                   repo,
                   comment_id: existingComment.id,
-                  body,
-                });
-              } else {
-                await github.rest.issues.createComment({
-                  owner,
-                  repo,
-                  issue_number: pull_number,
-                  body,
-                });
-              }
-            } else if (existingComment) {
-              await github.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: existingComment.id,
-                body: `${MARKER}\nPR size is now **${totalLines} lines** (${target.name}), within the 500-line guideline. Thank you!`,
-              });
+                  body: `${MARKER}\nPR size is now **${totalLines} lines** (${target.name}), within the 500-line guideline. Thank you!`,
+                }),
+              );
             }

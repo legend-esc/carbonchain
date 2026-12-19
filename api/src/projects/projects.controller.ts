@@ -1,5 +1,19 @@
-import { Controller, Get, Post, Body, Param, Query } from '@nestjs/common';
-import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiQuery,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { ProjectsService, VerifyResult } from './projects.service';
 import { CreateProjectDto } from './dto/create-project.dto';
 import {
@@ -8,6 +22,20 @@ import {
 } from './opensearch.service';
 import type { ProjectProfile } from '../../../shared';
 import { Idempotent } from '../common/idempotency.interceptor';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+
+function parsePositiveInt(
+  raw: string | undefined,
+  defaultValue: number,
+  max?: number,
+): number {
+  const parsed = raw !== undefined ? parseInt(raw, 10) : NaN;
+  if (Number.isNaN(parsed)) {
+    return defaultValue;
+  }
+  const clampedMin = Math.max(1, parsed);
+  return max !== undefined ? Math.min(max, clampedMin) : clampedMin;
+}
 
 @ApiTags('projects')
 @Controller('projects')
@@ -18,6 +46,9 @@ export class ProjectsController {
   ) {}
 
   @ApiOperation({ summary: 'Register a new project' })
+  @ApiBearerAuth()
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @UseGuards(JwtAuthGuard)
   @Idempotent()
   @Post()
   async create(@Body() data: CreateProjectDto): Promise<ProjectProfile> {
@@ -69,10 +100,8 @@ export class ProjectsController {
       q: q ?? '',
       methodology,
       country,
-      page: page ? Math.max(1, parseInt(page, 10)) : 1,
-      pageSize: pageSize
-        ? Math.min(100, Math.max(1, parseInt(pageSize, 10)))
-        : 10,
+      page: parsePositiveInt(page, 1),
+      pageSize: parsePositiveInt(pageSize, 10, 100),
     });
   }
 
@@ -83,9 +112,25 @@ export class ProjectsController {
   }
 
   @ApiOperation({ summary: 'List all projects' })
+  @ApiQuery({
+    name: 'page',
+    required: false,
+    description: 'Page number (1-based, default 1)',
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    description: 'Results per page (default 20, clamped 1-100)',
+  })
   @Get()
-  async list(): Promise<ProjectProfile[]> {
-    return this.projectsService.listProjects();
+  async list(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ): Promise<ProjectProfile[]> {
+    return this.projectsService.listProjects(
+      parsePositiveInt(page, 1),
+      parsePositiveInt(limit, 20, 100),
+    );
   }
 
   /**

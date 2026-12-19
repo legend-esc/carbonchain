@@ -1,0 +1,97 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $fullName := include "carbonchain.fullname" . -}}
+{{- $apiPort := .Values.service.targetPort | int -}}
+{{- $redisPort := .Values.redisSentinel.port | int -}}
+{{- $sentinelPort := .Values.redisSentinel.sentinelPort | int -}}
+{{- if .Values.redisSentinel.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-redis-netpol
+  labels:
+    {{- include "carbonchain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "carbonchain.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "carbonchain.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: api
+        - podSelector:
+            matchLabels:
+              {{- include "carbonchain.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: redis
+        - podSelector:
+            matchLabels:
+              {{- include "carbonchain.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: redis-sentinel
+      ports:
+        - protocol: TCP
+          port: {{ $redisPort }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-redis-sentinel-netpol
+  labels:
+    {{- include "carbonchain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis-sentinel
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "carbonchain.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis-sentinel
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "carbonchain.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: api
+        - podSelector:
+            matchLabels:
+              {{- include "carbonchain.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: redis-sentinel
+      ports:
+        - protocol: TCP
+          port: {{ $sentinelPort }}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-api-netpol
+  labels:
+    {{- include "carbonchain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "carbonchain.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - {{- if or .Values.networkPolicy.ingressControllerNamespaceSelector .Values.networkPolicy.prometheusNamespaceSelector }}
+      from:
+        {{- with .Values.networkPolicy.ingressControllerNamespaceSelector }}
+        - namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+        {{- end }}
+        {{- with .Values.networkPolicy.prometheusNamespaceSelector }}
+        - namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+        {{- end }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $apiPort }}
+{{- end }}

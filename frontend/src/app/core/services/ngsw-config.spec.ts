@@ -16,7 +16,7 @@ const config = JSON.parse(readFileSync(join(process.cwd(), 'ngsw-config.json'), 
   dataGroups: { name: string; urls: string[]; cacheConfig: { strategy: string } }[];
 };
 
-const MUTATION_URLS = ['retirement', 'auth', 'verifiers', 'admin', 'offer'];
+const MUTATION_URLS = ['retirement', 'retire', 'auth', 'verifiers', 'admin', 'offer', 'certificates'];
 
 describe('ngsw-config (#964)', () => {
   it('sets an app shell index for navigation fallback', () => {
@@ -53,6 +53,23 @@ describe('ngsw-config (#964)', () => {
           expect(url, `${group.name} must not cache ${segment}`).not.toContain(segment);
         }
       }
+    }
+  });
+
+  it('has no overlapping URL patterns across dataGroups', () => {
+    const seen = new Map<string, string>();
+    for (const group of config.dataGroups) {
+      for (const url of group.urls) {
+        expect(seen.has(url), `duplicate URL pattern "${url}" in ${group.name} and ${seen.get(url)}`).toBe(false);
+        seen.set(url, group.name);
+      }
+    }
+  });
+
+  it('does not use a catch-all /api/v1/** performance group', () => {
+    for (const group of config.dataGroups) {
+      expect(group.urls).not.toContain('/api/v1/**');
+      expect(group.urls).not.toContain('/api/**');
     }
   });
 

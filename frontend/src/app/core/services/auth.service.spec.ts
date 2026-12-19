@@ -158,6 +158,52 @@ describe('AuthService', () => {
     service.logout();
     expect(service.isAuthenticated()).toBe(false);
   });
+
+  it('clears expired JWT from sessionStorage on init and stays unauthenticated', () => {
+    const expiredExp = Math.floor(Date.now() / 1000) - 60;
+    const payload = btoa(JSON.stringify({ sub: 'GABC', exp: expiredExp }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    sessionStorage.setItem('cc_jwt', `hdr.${payload}.sig`);
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        AuthService,
+        { provide: StellarWalletService, useValue: walletMock },
+        { provide: ApiService, useValue: apiMock },
+      ],
+    });
+
+    const freshService = TestBed.inject(AuthService);
+    expect(freshService.isAuthenticated()).toBe(false);
+    expect(freshService.authState()).toBe('unauthenticated');
+    expect(freshService.token()).toBeNull();
+    expect(sessionStorage.getItem('cc_jwt')).toBeNull();
+  });
+
+  it('decodes base64url JWT payloads with -, _, and omitted padding in isAdmin', () => {
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    // Construct a payload whose standard base64 contains + or / and = padding
+    const rawJson = JSON.stringify({ sub: 'user?>?', role: 'admin', exp: futureExp });
+    const base64url = btoa(rawJson).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(base64url).toMatch(/[-_]/);
+    sessionStorage.setItem('cc_jwt', `hdr.${base64url}.sig`);
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        AuthService,
+        { provide: StellarWalletService, useValue: walletMock },
+        { provide: ApiService, useValue: apiMock },
+      ],
+    });
+
+    const freshService = TestBed.inject(AuthService);
+    expect(freshService.isAuthenticated()).toBe(true);
+    expect(freshService.isAdmin()).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

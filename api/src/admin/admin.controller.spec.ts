@@ -3,6 +3,7 @@ import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 import { AdminGuard } from './admin.guard';
 import { ReportsService } from './reports.service';
+import { ReconciliationService } from '../reconciliation/reconciliation.service';
 import { CreditStatus } from '../../../shared';
 import { NotImplementedException } from '@nestjs/common';
 
@@ -70,6 +71,15 @@ describe('AdminController', () => {
           provide: ReportsService,
           useValue: {
             generateComplianceCsv: jest.fn(),
+          },
+        },
+        {
+          provide: ReconciliationService,
+          useValue: {
+            runNightlyReconciliation: jest
+              .fn()
+              .mockResolvedValue({ skipped: false, driftCount: 0, correctedCount: 0 }),
+            getDiscrepancies: jest.fn().mockResolvedValue({ rows: [], total: 0 }),
           },
         },
       ],

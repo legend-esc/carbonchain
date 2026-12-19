@@ -34,16 +34,29 @@ describe('ProjectDetailComponent', () => {
   let getProject: ReturnType<typeof vi.fn>;
   let listCreditsByProject: ReturnType<typeof vi.fn>;
   let getCredit: ReturnType<typeof vi.fn>;
+  let getOracleHistory: ReturnType<typeof vi.fn>;
+  let getOracleAggregate: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
     getProject = vi.fn().mockReturnValue(of(MOCK_PROJECT));
     listCreditsByProject = vi.fn().mockReturnValue(of(['cred_1']));
     getCredit = vi.fn().mockReturnValue(of(MOCK_CREDIT));
+    getOracleHistory = vi.fn().mockReturnValue(of({ data: [], total: 0, page: 1, pageSize: 100 }));
+    getOracleAggregate = vi.fn().mockReturnValue(of(null));
 
     await TestBed.configureTestingModule({
       imports: [ProjectDetailComponent],
       providers: [
-        { provide: ApiService, useValue: { getProject, listCreditsByProject, getCredit } },
+        {
+          provide: ApiService,
+          useValue: {
+            getProject,
+            listCreditsByProject,
+            getCredit,
+            getOracleHistory,
+            getOracleAggregate,
+          },
+        },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => 'proj_1' } } } },
       ],
     }).compileComponents();
@@ -66,11 +79,20 @@ describe('ProjectDetailComponent', () => {
     expect(el.querySelector('h1')!.textContent).toContain('Amazon REDD+');
   });
 
-  it('should render IPFS document link', () => {
+  it('should embed IpfsDocumentViewerComponent when documents_cid is present', () => {
     const el: HTMLElement = fixture.nativeElement;
-    const link = el.querySelector('.ipfs-link') as HTMLAnchorElement;
+    const viewer = el.querySelector('app-ipfs-document-viewer');
+    expect(viewer).toBeTruthy();
+    const link = viewer!.querySelector('.gateway-link') as HTMLAnchorElement;
     expect(link).toBeTruthy();
     expect(link.href).toContain('bafybeitest');
+  });
+
+  it('should not render IpfsDocumentViewerComponent when documents_cid is empty', () => {
+    component.project.set({ ...MOCK_PROJECT, documents_cid: '' });
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelector('app-ipfs-document-viewer')).toBeNull();
   });
 
   it('should load and display linked credits', () => {

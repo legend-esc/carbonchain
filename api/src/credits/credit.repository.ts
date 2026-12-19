@@ -283,8 +283,9 @@ export class InMemoryCreditRepository implements ICreditRepository {
     }
 
     const page = all.slice(startIdx, startIdx + safeLimit);
+    const hasMore = startIdx + safeLimit < all.length;
     const next_cursor =
-      page.length === safeLimit ? encodeCursor(page[page.length - 1]) : null;
+      hasMore && page.length > 0 ? encodeCursor(page[page.length - 1]) : null;
 
     return { data: page, next_cursor, limit: safeLimit };
   }
@@ -410,8 +411,9 @@ export class TypeOrmCreditRepository implements ICreditRepository {
     }
 
     const page = filtered.slice(startIdx, startIdx + safeLimit);
+    const hasMore = startIdx + safeLimit < filtered.length;
     const next_cursor =
-      page.length === safeLimit
+      hasMore && page.length > 0
         ? Buffer.from(
             `${page[page.length - 1].issuedAt}:${page[page.length - 1].id}`,
           ).toString('base64url')

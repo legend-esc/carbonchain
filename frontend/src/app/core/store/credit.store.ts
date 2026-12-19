@@ -117,7 +117,19 @@ export class CreditStore extends WalletScopedStore {
         offset += limit;
       }
 
-      const fetched = await Promise.all(allIds.map((id) => firstValueFrom(this.api.getCredit(id))));
+      const CHUNK_SIZE = 10;
+      const fetched: CreditMetadata[] = [];
+      for (let i = 0; i < allIds.length; i += CHUNK_SIZE) {
+        const chunk = allIds.slice(i, i + CHUNK_SIZE);
+        const results = await Promise.allSettled(
+          chunk.map((id) => firstValueFrom(this.api.getCredit(id))),
+        );
+        for (const result of results) {
+          if (result.status === 'fulfilled' && result.value) {
+            fetched.push(result.value);
+          }
+        }
+      }
       // Defence in depth: the API is the authority, but never let a row owned
       // by somebody else into an account-scoped cache.
       const credits = fetched.filter((c) => c.owner === owner);
@@ -315,6 +327,10 @@ export class CreditStore extends WalletScopedStore {
       this._credits.update((list) => list.filter((c) => !creditIds.includes(c.id)));
 
       await this.invalidateSwCache();
+
+      if (response.mergedCreditId) {
+        await this.loadOne(response.mergedCreditId);
+      }
 
       this.toast.showSuccess('Credits merged successfully');
       return response;

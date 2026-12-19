@@ -1,4 +1,4 @@
-import { Component, inject, signal, computed, OnInit, OnDestroy } from '@angular/core';
+import { Component, HostListener, inject, signal, computed, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule, FormControl, Validators } from '@angular/forms';
 import { Router, RouterModule } from '@angular/router';
@@ -10,6 +10,7 @@ import { ApiService } from '../core/services/api.service';
 import { CreditStore } from '../core/store/credit.store';
 import { ToastService } from '../core/services/toast.service';
 import { normalizeWalletError } from '../core/services/wallet-errors';
+import { PriceDisplayComponent } from '../shared/components/price-display.component';
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -20,7 +21,7 @@ const PLATFORM_FEE_PCT = 0.015; // 1.5% platform fee
 @Component({
   selector: 'app-retire-wizard',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule, PriceDisplayComponent],
   template: `
     <div class="wizard" aria-label="Credit retirement wizard">
       <!-- Progress bar -->
@@ -163,26 +164,37 @@ const PLATFORM_FEE_PCT = 0.015; // 1.5% platform fee
               <tbody>
                 <tr>
                   <td>Credit Cost</td>
-                  <td class="fee-val">{{ creditCost() | number: '1.2-2' }} XLM</td>
+                  <td class="fee-val"><app-price-display [stroops]="creditCostStroops()" /></td>
                 </tr>
                 <tr>
                   <td>Platform Fee (1.5%)</td>
-                  <td class="fee-val">{{ platformFee() | number: '1.4-4' }} XLM</td>
+                  <td class="fee-val"><app-price-display [stroops]="platformFeeStroops()" /></td>
                 </tr>
                 <tr>
                   <td>Soroban Gas Fee (est.)</td>
-                  <td class="fee-val">{{ gasFee() | number: '1.5-5' }} XLM</td>
+                  <td class="fee-val"><app-price-display [stroops]="gasFeeStroops()" /></td>
                 </tr>
                 <tr class="fee-total">
                   <td><strong>Total</strong></td>
                   <td class="fee-val">
-                    <strong>{{ totalCost() | number: '1.4-4' }} XLM</strong>
+                    <strong><app-price-display [stroops]="totalCostStroops()" /></strong>
                   </td>
                 </tr>
               </tbody>
             </table>
             <p class="fee-note">Gas estimate is approximate and may vary.</p>
           </section>
+
+          @if (!isOnline()) {
+            <p class="field-error" role="alert">
+              You are offline. Reconnect to the internet before submitting.
+            </p>
+          } @else if (wallet.networkMismatch()) {
+            <p class="field-error" role="alert">
+              Network mismatch detected. Please switch to {{ wallet.expectedNetwork() }} in
+              Freighter.
+            </p>
+          }
 
           @if (signingError()) {
             <p class="field-error" role="alert">{{ signingError() }}</p>
@@ -194,7 +206,7 @@ const PLATFORM_FEE_PCT = 0.015; // 1.5% platform fee
               class="btn btn-primary"
               type="button"
               (click)="submitRetirement()"
-              [disabled]="submitting()"
+              [disabled]="submitting() || !canSubmit()"
             >
               {{ submitting() ? 'Signing & submitting…' : 'Sign & Retire →' }}
             </button>
@@ -225,6 +237,10 @@ const PLATFORM_FEE_PCT = 0.015; // 1.5% platform fee
               <strong>{{ beneficiary }}</strong
               >.
             </p>
+
+            @if (signingError()) {
+              <p class="field-error" role="alert">{{ signingError() }}</p>
+            }
 
             @if (retirementId()) {
               <div class="cert-actions">
@@ -651,6 +667,21 @@ export class RetireWizardComponent implements OnInit {
   readonly signingError = signal<string | null>(null);
   readonly step2Submitted = signal(false);
   readonly retirementId = signal<string | null>(null);
+  readonly isOnline = signal(typeof navigator === 'undefined' ? true : navigator.onLine);
+
+  readonly canSubmit = computed(
+    () => this.isOnline() && this.wallet.isConnected() && !this.wallet.networkMismatch(),
+  );
+
+  @HostListener('window:online')
+  onOnline(): void {
+    this.isOnline.set(true);
+  }
+
+  @HostListener('window:offline')
+  onOffline(): void {
+    this.isOnline.set(false);
+  }
 
   // Step 2 form controls
   beneficiary = '';
@@ -694,13 +725,18 @@ export class RetireWizardComponent implements OnInit {
 
   /** Approximate XLM credit cost (uses a 10 XLM/tonne placeholder rate). */
   readonly creditCost = computed(() => {
-    const tonnes = Number(BigInt(this.totalSelectedTonnesRaw()) / 1_000_000n);
+    const tonnes = this.microTonnesToNumber(this.totalSelectedTonnesRaw());
     return tonnes * 10;
   });
 
   readonly platformFee = computed(() => this.creditCost() * PLATFORM_FEE_PCT);
   readonly gasFee = computed(() => this.selectedCredits().length * XLM_PER_OP);
   readonly totalCost = computed(() => this.creditCost() + this.platformFee() + this.gasFee());
+
+  readonly creditCostStroops = computed(() => Math.round(this.creditCost() * 10_000_000));
+  readonly platformFeeStroops = computed(() => Math.round(this.platformFee() * 10_000_000));
+  readonly gasFeeStroops = computed(() => Math.round(this.gasFee() * 10_000_000));
+  readonly totalCostStroops = computed(() => Math.round(this.totalCost() * 10_000_000));
 
   // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -715,12 +751,23 @@ export class RetireWizardComponent implements OnInit {
     return `Step ${this.currentStep()} of 4: ${labels[this.currentStep()]}`;
   }
 
-  tonnesDisplay(raw: string): string {
+  private microTonnesToNumber(raw: string): number {
     try {
-      return (BigInt(raw) / 1_000_000n).toString();
+      const micro = BigInt(raw);
+      const whole = Number(micro / 1_000_000n);
+      const rem = Number(micro % 1_000_000n) / 1_000_000;
+      return whole + rem;
     } catch {
-      return '0';
+      return 0;
     }
+  }
+
+  tonnesDisplay(raw: string): string {
+    const value = this.microTonnesToNumber(raw);
+    return value.toLocaleString('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 4,
+    });
   }
 
   isSelected(credit: CreditMetadata): boolean {
@@ -750,8 +797,22 @@ export class RetireWizardComponent implements OnInit {
     const token = this.auth.token();
     if (!credits.length || !pk || !token) return;
 
+    if (!this.canSubmit()) {
+      if (!this.isOnline()) {
+        this.signingError.set('You are offline. Reconnect to the internet before submitting.');
+      } else if (this.wallet.networkMismatch()) {
+        this.signingError.set(
+          `Network mismatch detected. Please switch to ${this.wallet.expectedNetwork()} in Freighter.`,
+        );
+      }
+      return;
+    }
+
     this.submitting.set(true);
     this.signingError.set(null);
+
+    const trimmedBeneficiary = this.beneficiary.trim();
+    const reason = this.reasonControl.value ?? '';
 
     try {
       if (credits.length === 1) {
@@ -761,25 +822,36 @@ export class RetireWizardComponent implements OnInit {
               buyerPublicKey: pk,
               creditId: credits[0].id,
               tonnes: credits[0].tonnes,
-              reason: this.reasonControl.value ?? '',
+              reason,
+              ...(trimmedBeneficiary ? { beneficiary: trimmedBeneficiary } : {}),
             },
             token,
           ),
         );
         this.retirementId.set(retirementId);
       } else {
-        const { succeeded } = await firstValueFrom(
+        const { succeeded, failed } = await firstValueFrom(
           this.api.batchRetire(
             {
               buyerPublicKey: pk,
               creditIds: credits.map((c) => c.id),
               tonnes: credits.map((c) => c.tonnes),
-              reason: this.reasonControl.value ?? '',
+              reason,
+              ...(trimmedBeneficiary ? { beneficiary: trimmedBeneficiary } : {}),
             },
             token,
           ),
         );
         if (succeeded.length > 0) this.retirementId.set(succeeded[0]);
+        if (failed.length > 0) {
+          const details = failed.map((f) => `${f.id}: ${f.reason}`).join('; ');
+          const msg = `${failed.length} credit(s) failed to retire: ${details}`;
+          this.signingError.set(msg);
+          this.toast.showError(msg);
+          if (succeeded.length === 0) {
+            return;
+          }
+        }
       }
 
       for (const c of credits) {

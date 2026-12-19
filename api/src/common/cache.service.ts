@@ -3,6 +3,30 @@ import { ConfigService } from '@nestjs/config';
 import Redis, { type Redis as RedisClient } from 'ioredis';
 
 /**
+ * Issue #1522 — Atomically read and delete a key (TOCTOU-safe alternative to
+ * separate GET + DEL calls).
+ */
+const GET_DEL_SCRIPT = `
+local value = redis.call('GET', KEYS[1])
+if value then
+  redis.call('DEL', KEYS[1])
+end
+return value
+`;
+
+/**
+ * Issue #1522 — Atomically increment a counter and ensure it has a TTL.
+ * Sets the expiry on first increment (or if the key somehow has no TTL).
+ */
+const INCR_WITH_EXPIRE_SCRIPT = `
+local current = redis.call('INCR', KEYS[1])
+if current == 1 or redis.call('TTL', KEYS[1]) < 0 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return current
+`;
+
+/**
  * TTL-based Redis cache service with Sentinel HA support.
  *
  * Connection modes (controlled by environment variables):
@@ -199,6 +223,29 @@ export class CacheService implements OnModuleDestroy {
   }
 
   /**
+   * Issue #1522 — Atomically retrieve and delete a cached value.
+   * Returns `null` on cache miss or when Redis is unavailable.
+   */
+  async getDel<T>(key: string): Promise<T | null> {
+    if (!this.isCacheAvailable()) return null;
+    try {
+      const raw = await this.client!.eval(GET_DEL_SCRIPT, 1, key);
+      if (!raw) return null;
+      try {
+        return JSON.parse(raw as string) as T;
+      } catch {
+        return null;
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Cache GETDEL failed for key "${key}": ${(err as Error).message}`,
+      );
+      this.recordFailure();
+      return null;
+    }
+  }
+
+  /**
    * Retrieve multiple cached values in a single Redis MGET round-trip.
    * Returns an array aligned with `keys`; missing keys and unparseable values
    * map to `null`. Returns an all-`null` array when the cache is unavailable.
@@ -313,6 +360,29 @@ export class CacheService implements OnModuleDestroy {
     const count = await this.client.incr(key);
     if (count === 1) await this.client.expire(key, ttlSeconds);
     return count;
+  }
+
+  /**
+   * Issue #1522 — Atomically increment a counter and apply its TTL in a single
+   * Lua script, preventing lost updates and missing-expiry races.
+   */
+  async incrWithExpire(key: string, ttlSeconds: number): Promise<number> {
+    if (!this.client) throw new Error('Redis is unavailable');
+    try {
+      const result = await this.client.eval(
+        INCR_WITH_EXPIRE_SCRIPT,
+        1,
+        key,
+        ttlSeconds,
+      );
+      return Number(result);
+    } catch (err) {
+      this.logger.warn(
+        `Cache INCR-with-expire failed for key "${key}": ${(err as Error).message}`,
+      );
+      this.recordFailure();
+      throw err;
+    }
   }
 
   async delete(key: string): Promise<void> {

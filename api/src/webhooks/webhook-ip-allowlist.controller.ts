@@ -25,6 +25,7 @@ import {
   WebhookIpAllowlistService,
   AllowlistEntry,
 } from './webhook-ip-allowlist.service';
+import { AddAllowlistEntryDto } from './dto/add-allowlist-entry.dto';
 
 /**
  * WebhookIpAllowlistController — Admin endpoints for managing the webhook
@@ -62,7 +63,7 @@ export class WebhookIpAllowlistController {
   @ApiResponse({ status: 403, description: 'Admin only' })
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  async addEntry(@Body() body: { cidr: string }): Promise<AllowlistEntry> {
+  async addEntry(@Body() body: AddAllowlistEntryDto): Promise<AllowlistEntry> {
     if (!body?.cidr) {
       throw new BadRequestException('cidr is required');
     }

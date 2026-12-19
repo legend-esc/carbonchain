@@ -16,6 +16,7 @@ import { of, throwError } from 'rxjs';
 import { PricePipe } from './price.pipe';
 import {
   CurrencyStateService,
+  CURRENCY_STORAGE_KEY,
   FALLBACK_RATES,
   ExchangeRates,
 } from '../services/currency-state.service';
@@ -35,6 +36,7 @@ describe('PricePipe', () => {
   let currencyState: CurrencyStateService;
 
   beforeEach(() => {
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
     const httpSpy = { get: vi.fn().mockReturnValue(of(null)) };
 
     TestBed.configureTestingModule({
@@ -108,6 +110,7 @@ describe('CurrencyStateService', () => {
   let httpSpy: { get: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
     httpSpy = { get: vi.fn() };
     TestBed.configureTestingModule({
       providers: [CurrencyStateService, { provide: HttpClient, useValue: httpSpy }],
@@ -162,5 +165,28 @@ describe('CurrencyStateService', () => {
     );
     await service.loadRates();
     expect(service.rates().USDC).toBeCloseTo(0.2);
+  });
+
+  it('persists selected currency to localStorage and restores it on reload', () => {
+    service.setCurrency('EUR');
+    expect(localStorage.getItem(CURRENCY_STORAGE_KEY)).toBe('EUR');
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [CurrencyStateService, { provide: HttpClient, useValue: httpSpy }],
+    });
+    const reloaded = TestBed.inject(CurrencyStateService);
+    expect(reloaded.currency()).toBe('EUR');
+  });
+
+  it('falls back to XLM when localStorage contains an invalid currency', () => {
+    localStorage.setItem(CURRENCY_STORAGE_KEY, 'INVALID');
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [CurrencyStateService, { provide: HttpClient, useValue: httpSpy }],
+    });
+    const reloaded = TestBed.inject(CurrencyStateService);
+    expect(reloaded.currency()).toBe('XLM');
   });
 });

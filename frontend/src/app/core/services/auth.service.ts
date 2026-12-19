@@ -1,24 +1,34 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { StellarWalletService } from './stellar-wallet.service';
+import { StellarWalletService, WalletProvider } from './stellar-wallet.service';
 import { ApiService } from './api.service';
+import { decodeJwtPayload, isJwtExpired } from '../utils/jwt';
+import { clearCache } from '../interceptors/conditional-request.interceptor';
 
 export type AuthState = 'unauthenticated' | 'authenticating' | 'authenticated' | 'error';
 
 const SESSION_KEY = 'cc_jwt';
+
+function loadValidSessionToken(): string | null {
+  if (typeof sessionStorage === 'undefined') return null;
+  const token = sessionStorage.getItem(SESSION_KEY);
+  if (!token) return null;
+  if (isJwtExpired(token)) {
+    sessionStorage.removeItem(SESSION_KEY);
+    return null;
+  }
+  return token;
+}
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
   private readonly wallet = inject(StellarWalletService);
   private readonly api = inject(ApiService);
 
-  private readonly _token = signal<string | null>(
-    typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(SESSION_KEY) : null,
-  );
+  private readonly initialToken = loadValidSessionToken();
+  private readonly _token = signal<string | null>(this.initialToken);
   private readonly _authState = signal<AuthState>(
-    typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_KEY)
-      ? 'authenticated'
-      : 'unauthenticated',
+    this.initialToken ? 'authenticated' : 'unauthenticated',
   );
   private readonly _authError = signal<string | null>(null);
 
@@ -29,29 +39,26 @@ export class AuthService {
   readonly isAdmin = computed(() => {
     const t = this._token();
     if (!t) return false;
-    try {
-      const payload = JSON.parse(atob(t.split('.')[1]));
-      return payload.role === 'admin';
-    } catch {
-      return false;
-    }
+    return decodeJwtPayload(t)?.role === 'admin';
   });
 
   /**
    * Full SEP-10 handshake:
-   * 1. Connect Freighter and obtain the wallet public key.
+   * 1. Connect the selected wallet provider (defaulting to Freighter) and obtain the public key.
    * 2. Request a challenge transaction from POST /auth/challenge.
-   * 3. Present the challenge XDR to Freighter for signing.
+   * 3. Present the challenge XDR to the active wallet for signing.
    * 4. Exchange the signed envelope for a JWT via POST /auth/verify.
    * 5. Persist the JWT in sessionStorage (not localStorage).
    */
-  async connect(): Promise<void> {
+  async connect(provider?: WalletProvider): Promise<void> {
     this._authState.set('authenticating');
     this._authError.set(null);
 
     try {
       // Step 1 — connect wallet and retrieve public key
-      const publicKey = await this.wallet.connect();
+      const publicKey = provider
+        ? await this.wallet.connectWithProvider(provider)
+        : await this.wallet.connect();
 
       // Step 2 — request SEP-10 challenge
       const { transaction, network_passphrase } = await firstValueFrom(
@@ -80,13 +87,14 @@ export class AuthService {
    * Alias for connect() — kept for backward compatibility with existing templates
    * that call `auth.login()`.
    */
-  async login(): Promise<void> {
-    return this.connect();
+  async login(provider?: WalletProvider): Promise<void> {
+    return this.connect(provider);
   }
 
   /** Clears session storage, resets all auth state, and disconnects the wallet. */
   disconnect(): void {
     sessionStorage.removeItem(SESSION_KEY);
+    clearCache();
     this._token.set(null);
     this._authState.set('unauthenticated');
     this._authError.set(null);
@@ -104,6 +112,7 @@ export class AuthService {
   /** Called by AuthInterceptor when a 401 is received mid-session. */
   clearSession(): void {
     sessionStorage.removeItem(SESSION_KEY);
+    clearCache();
     this._token.set(null);
     this._authState.set('unauthenticated');
     this._authError.set(null);

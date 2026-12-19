@@ -25,52 +25,62 @@ const p95Latency = new Trend('issue_p95_latency', true);
 
 // ── Configuration ────────────────────────────────────────────────────────────
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
+const DURATION_OVERRIDE = __ENV.DURATION_OVERRIDE || '';
 const JWT_TOKEN = __ENV.JWT_TOKEN || '';
 const API_BASE = `${BASE_URL}/api/v1`;
 
 // ── Thresholds (CI gates) ────────────────────────────────────────────────────
-export const options = {
-  scenarios: {
-    // Sustained load: 100 RPS for 5 minutes
-    sustained: {
-      executor: 'constant-arrival-rate',
-      rate: 100,
-      timeUnit: '1s',
-      duration: '5m',
-      preAllocatedVUs: 50,
-      maxVUs: 200,
-      tags: { scenario: 'sustained' },
-    },
-    // Spike test: ramp from 10 → 500 VUs over 30 s
-    spike: {
-      executor: 'ramping-vus',
-      startVUs: 10,
-      stages: [
-        { duration: '30s', target: 500 },
-        { duration: '1m', target: 500 },
-        { duration: '30s', target: 10 },
-      ],
-      startTime: '6m', // start after sustained scenario
-      tags: { scenario: 'spike' },
-    },
-    // Stress test: step up until error/latency thresholds are breached
-    stress: {
-      executor: 'ramping-arrival-rate',
-      startRate: 10,
-      timeUnit: '1s',
-      stages: [
-        { duration: '1m', target: 50 },
-        { duration: '1m', target: 100 },
-        { duration: '1m', target: 200 },
-        { duration: '1m', target: 400 },
-        { duration: '1m', target: 600 },
-      ],
-      preAllocatedVUs: 100,
-      maxVUs: 600,
-      startTime: '10m', // start after spike scenario
-      tags: { scenario: 'stress' },
-    },
+const defaultScenarios = {
+  // Sustained load: 100 RPS for 5 minutes
+  sustained: {
+    executor: 'constant-arrival-rate',
+    rate: 100,
+    timeUnit: '1s',
+    duration: '5m',
+    preAllocatedVUs: 50,
+    maxVUs: 200,
+    tags: { scenario: 'sustained' },
   },
+  // Spike test: ramp from 10 → 500 VUs over 30 s
+  spike: {
+    executor: 'ramping-vus',
+    startVUs: 10,
+    stages: [
+      { duration: '30s', target: 500 },
+      { duration: '1m', target: 500 },
+      { duration: '30s', target: 10 },
+    ],
+    startTime: '6m', // start after sustained scenario
+    tags: { scenario: 'spike' },
+  },
+  // Stress test: step up until error/latency thresholds are breached
+  stress: {
+    executor: 'ramping-arrival-rate',
+    startRate: 10,
+    timeUnit: '1s',
+    stages: [
+      { duration: '1m', target: 50 },
+      { duration: '1m', target: 100 },
+      { duration: '1m', target: 200 },
+      { duration: '1m', target: 400 },
+      { duration: '1m', target: 600 },
+    ],
+    preAllocatedVUs: 100,
+    maxVUs: 600,
+    startTime: '10m', // start after spike scenario
+    tags: { scenario: 'stress' },
+  },
+};
+
+export const options = {
+  scenarios: DURATION_OVERRIDE
+    ? {
+        sustained: {
+          ...defaultScenarios.sustained,
+          duration: DURATION_OVERRIDE,
+        },
+      }
+    : defaultScenarios,
   thresholds: {
     // CI gate — fail if P95 latency exceeds 500 ms
     http_req_duration: ['p(95)<500'],

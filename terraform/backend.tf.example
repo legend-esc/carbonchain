@@ -1,0 +1,37 @@
+# ==============================================================================
+# Remote State Backend Configuration (Template)
+# ==============================================================================
+# Copy this file to `backend.tf` and uncomment ONE backend block matching your
+# cloud_provider before running `terraform init`.
+#
+# Never store Terraform state locally in production or staging: state files
+# contain sensitive values (e.g., db_password, Secrets Manager payloads) in
+# plaintext unless stored in an encrypted, access-controlled remote backend
+# with state locking.
+# ==============================================================================
+
+# ── Option 1: AWS S3 + DynamoDB State Locking ─────────────────────────────────
+# Prerequisites:
+#   - An encrypted S3 bucket with versioning enabled and public access blocked.
+#   - A DynamoDB table with partition key `LockID` (String) for state locking.
+#
+# terraform {
+#   backend "s3" {
+#     bucket         = "carbonchain-terraform-state"
+#     key            = "staging/terraform.tfstate"
+#     region         = "us-east-1"
+#     encrypt        = true
+#     dynamodb_table = "carbonchain-terraform-locks"
+#   }
+# }
+
+# ── Option 2: GCP Cloud Storage (GCS) ─────────────────────────────────────────
+# Prerequisites:
+#   - A GCS bucket with versioning and uniform bucket-level access enabled.
+#
+# terraform {
+#   backend "gcs" {
+#     bucket = "carbonchain-terraform-state"
+#     prefix = "staging"
+#   }
+# }

@@ -1,0 +1,48 @@
+{{- $fullName := include "carbonchain.fullname" . -}}
+{{- if .Values.pdb.api.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullName }}-api-pdb
+  labels:
+    {{- include "carbonchain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  minAvailable: {{ .Values.pdb.api.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "carbonchain.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+{{- end }}
+{{- if and .Values.redisSentinel.enabled .Values.pdb.redis.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullName }}-redis-pdb
+  labels:
+    {{- include "carbonchain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  minAvailable: {{ .Values.pdb.redis.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "carbonchain.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+{{- end }}
+{{- if and .Values.redisSentinel.enabled .Values.pdb.redisSentinel.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullName }}-redis-sentinel-pdb
+  labels:
+    {{- include "carbonchain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis-sentinel
+spec:
+  minAvailable: {{ .Values.pdb.redisSentinel.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "carbonchain.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis-sentinel
+{{- end }}

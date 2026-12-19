@@ -59,8 +59,19 @@ spec:
         {{- include "carbonchain.labels" . | nindent 8 }}
         app.kubernetes.io/component: redis
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
       containers:
         - name: redis
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           image: "{{ .Values.redisSentinel.image.repository }}:{{ .Values.redisSentinel.image.tag }}"
           imagePullPolicy: {{ .Values.redisSentinel.image.pullPolicy }}
           ports:
@@ -87,7 +98,7 @@ spec:
               command:
                 - sh
                 - -c
-                - redis-cli -a "$REDIS_PASSWORD" ping | grep -q PONG
+                - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG
             initialDelaySeconds: 10
             periodSeconds: 5
           livenessProbe:
@@ -95,7 +106,7 @@ spec:
               command:
                 - sh
                 - -c
-                - redis-cli -a "$REDIS_PASSWORD" ping | grep -q PONG
+                - REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG
             initialDelaySeconds: 20
             periodSeconds: 10
           resources:
@@ -103,6 +114,15 @@ spec:
           volumeMounts:
             - name: redis-data
               mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+  {{- if not .Values.redisSentinel.persistence.enabled }}
+        - name: redis-data
+          emptyDir: {}
+  {{- end }}
   {{- if .Values.redisSentinel.persistence.enabled }}
   volumeClaimTemplates:
     - metadata:
@@ -116,10 +136,6 @@ spec:
         resources:
           requests:
             storage: {{ .Values.redisSentinel.persistence.size }}
-  {{- else }}
-      volumes:
-        - name: redis-data
-          emptyDir: {}
   {{- end }}
 ---
 apiVersion: apps/v1
@@ -142,8 +158,19 @@ spec:
         {{- include "carbonchain.labels" . | nindent 8 }}
         app.kubernetes.io/component: redis-sentinel
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
       containers:
         - name: sentinel
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           image: "{{ .Values.redisSentinel.image.repository }}:{{ .Values.redisSentinel.image.tag }}"
           imagePullPolicy: {{ .Values.redisSentinel.image.pullPolicy }}
           ports:
@@ -192,4 +219,10 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.redisSentinel.resources.sentinel | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 {{- end }}

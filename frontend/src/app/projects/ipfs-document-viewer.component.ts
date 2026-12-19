@@ -165,8 +165,9 @@ export class IpfsDocumentViewerComponent implements OnDestroy {
   private readonly sanitizer = inject(DomSanitizer);
 
   readonly cid = input.required<string>();
-  readonly expectedHash = input.required<string>();
+  readonly expectedHash = input<string>('');
   readonly gatewayUrl = input<string>('https://ipfs.io/ipfs');
+  readonly fallbackGatewayUrl = input<string>('https://cloudflare-ipfs.com/ipfs');
   readonly title = input<string>('Project Audit Document');
 
   readonly status = signal<VerificationStatus>('idle');
@@ -175,12 +176,13 @@ export class IpfsDocumentViewerComponent implements OnDestroy {
   readonly previewUrl = signal<SafeResourceUrl | null>(null);
   readonly contentType = signal<string | null>(null);
   readonly fileSizeBytes = signal<number | null>(null);
+  readonly activeGateway = signal<string | null>(null);
 
   private objectUrl: string | null = null;
   private activeRequestId = 0;
 
   readonly documentUrl = computed(() => {
-    const base = this.gatewayUrl().replace(/\/+$/, '');
+    const base = (this.activeGateway() ?? this.gatewayUrl()).replace(/\/+$/, '');
     return `${base}/${this.cid()}`;
   });
 
@@ -198,8 +200,8 @@ export class IpfsDocumentViewerComponent implements OnDestroy {
     effect(() => {
       // Re-verify automatically when cid or expectedHash changes.
       const currentCid = this.cid();
-      const currentHash = this.expectedHash();
-      if (currentCid && currentHash) {
+      this.expectedHash();
+      if (currentCid) {
         void this.verifyAndPreview();
       }
     });
@@ -219,12 +221,8 @@ export class IpfsDocumentViewerComponent implements OnDestroy {
     this.status.set('downloading');
 
     try {
-      const response = await fetch(this.documentUrl());
+      const response = await this.fetchWithFallback();
       if (requestId !== this.activeRequestId) return;
-
-      if (!response.ok) {
-        throw new Error(`IPFS gateway returned HTTP ${response.status}`);
-      }
 
       const blob = await response.blob();
       if (requestId !== this.activeRequestId) return;
@@ -238,7 +236,8 @@ export class IpfsDocumentViewerComponent implements OnDestroy {
       if (requestId !== this.activeRequestId) return;
 
       this.computedHash.set(digestHex);
-      if (digestHex === this.normalizedExpectedHash()) {
+      const expected = this.normalizedExpectedHash();
+      if (!expected || digestHex === expected) {
         this.objectUrl = URL.createObjectURL(blob);
         this.previewUrl.set(this.sanitizer.bypassSecurityTrustResourceUrl(this.objectUrl));
         this.status.set('verified');
@@ -295,6 +294,38 @@ export class IpfsDocumentViewerComponent implements OnDestroy {
     return Array.from(new Uint8Array(digest))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
+  }
+
+  private buildGatewayUrl(gateway: string): string {
+    const base = gateway.replace(/\/+$/, '');
+    return `${base}/${this.cid()}`;
+  }
+
+  private async fetchWithFallback(): Promise<Response> {
+    const primary = this.gatewayUrl();
+    const fallback = this.fallbackGatewayUrl();
+    this.activeGateway.set(primary);
+
+    try {
+      const response = await fetch(this.buildGatewayUrl(primary));
+      if (response.ok) {
+        return response;
+      }
+      if (!fallback || fallback === primary) {
+        throw new Error(`IPFS gateway returned HTTP ${response.status}`);
+      }
+    } catch (err) {
+      if (!fallback || fallback === primary) {
+        throw err;
+      }
+    }
+
+    this.activeGateway.set(fallback);
+    const fallbackResponse = await fetch(this.buildGatewayUrl(fallback));
+    if (!fallbackResponse.ok) {
+      throw new Error(`IPFS gateway returned HTTP ${fallbackResponse.status}`);
+    }
+    return fallbackResponse;
   }
 
   private revokeObjectUrl(): void {

@@ -294,6 +294,64 @@ describe('AdminVerifiersComponent', () => {
     component.closeSuspend();
     expect(component['suspendingVerifier']()).toBeNull();
   });
+
+  // ── #1582: heading level, tonnes formatting, keyboard a11y, Escape ───────
+
+  it('renders an <h2> heading instead of <h1>', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelectorAll('h1').length).toBe(0);
+    expect(el.querySelector('h2.page-title')?.textContent).toContain('Verifier Leaderboard');
+  });
+
+  it('formats micro-tonnes into tonnes', () => {
+    expect(component.formatTonnes('1500000')).toBe('1.5 t');
+    expect(component.formatTonnes('500000')).toBe('0.5 t');
+  });
+
+  it('renders accessible sort buttons with aria-sort and keyboard-accessible rows', async () => {
+    apiSpy.listVerifiers.mockReturnValue(of([mockVerifier]));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el: HTMLElement = fixture.nativeElement;
+    const sortButtons = el.querySelectorAll('th.sortable button.sort-btn');
+    expect(sortButtons.length).toBe(3);
+
+    const reputationTh = el.querySelectorAll('th.sortable')[2];
+    expect(reputationTh.getAttribute('aria-sort')).toBe('descending');
+
+    const row = el.querySelector('tbody tr.verifier-row') as HTMLTableRowElement;
+    expect(row.getAttribute('tabindex')).toBe('0');
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(component['selectedAddress']()).toBe(mockVerifier.address);
+  });
+
+  it('closes open modals on Escape key', () => {
+    component.openRegister();
+    expect(component['showRegister']()).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(component['showRegister']()).toBe(false);
+  });
+
+  it('validates Stellar address in register modal', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    component.openRegister();
+    fixture.detectChanges();
+
+    const input: HTMLInputElement = fixture.nativeElement.querySelector('#register-address');
+    input.value = 'not-a-stellar-key';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Enter a valid Stellar G… address.');
+  });
 });
 
 // ── Admin Guard redirect ──────────────────────────────────────────────────────

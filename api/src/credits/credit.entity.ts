@@ -7,8 +7,10 @@ import { CreditStatus } from '../../../shared';
   'methodology',
   'geography',
 ])
-@Index('idx_credits_owner_address', ['issuer'])
+@Index('idx_credits_owner_address', ['owner'])
 @Index('idx_credits_vintage_year', ['vintageYear'])
+@Index('idx_credits_project_id', ['projectId'])
+@Index('idx_credits_issued_at_id', ['issuedAt', 'id'])
 export class CreditEntity {
   @PrimaryColumn()
   id: string;
