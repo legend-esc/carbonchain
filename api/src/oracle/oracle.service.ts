@@ -1,6 +1,7 @@
 import {
   Injectable,
   Logger,
+  HttpException,
   UnauthorizedException,
   BadRequestException,
   InternalServerErrorException,
@@ -14,52 +15,12 @@ import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { CacheService } from '../common/cache.service';
 import { nativeToScVal, scValToNative } from '@stellar/stellar-sdk';
-import { ApiProperty } from '@nestjs/swagger';
 import { MrvDataPoint } from '../../../shared';
 import { Observable, Subject, interval, merge } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { finalize, map } from 'rxjs/operators';
+import { MrvWebhookDto } from './dto/mrv-webhook.dto';
 
-// ── DTOs ─────────────────────────────────────────────────────────────────────
-
-export class MrvWebhookDto {
-  @ApiProperty({
-    description: 'Oracle Stellar public key (G... address)',
-    example: 'GABCDE...',
-  })
-  oraclePublicKey: string;
-
-  @ApiProperty({
-    description: 'Project identifier',
-    example: 'PROJ-001',
-  })
-  projectId: string;
-
-  @ApiProperty({
-    description: 'Tonnes sequestered (as string for BigInt safety)',
-    example: '1000000',
-  })
-  tonnesSequestered: string;
-
-  @ApiProperty({
-    description:
-      'Unix timestamp in seconds; must be within 300s of server time',
-    example: 1735689600,
-  })
-  timestamp: number;
-
-  @ApiProperty({
-    description: 'Unique per-request nonce for replay protection',
-    example: 'a1b2c3d4',
-  })
-  nonce: string;
-
-  @ApiProperty({
-    description:
-      'HMAC-SHA256 hex signature of `${oraclePublicKey}:${projectId}:${tonnesSequestered}:${timestamp}:${nonce}` signed with ORACLE_WEBHOOK_SECRET',
-    example: 'deadbeef...',
-  })
-  signature: string;
-}
+export { MrvWebhookDto } from './dto/mrv-webhook.dto';
 
 // ── Response types ────────────────────────────────────────────────────────────
 
@@ -183,15 +144,17 @@ export class OracleService {
   private readonly contractId: string;
   private readonly webhookSecret: string;
   private static readonly TIMESTAMP_SKEW_SECONDS = 300;
+  private static readonly MAX_ACTIVE_STREAMS = 1000;
 
   /**
-   * Issue #1318 — per-project SSE subjects.
-   * Each Subject holds the stream of live MRV events for a given project.
-   * Subjects are created lazily on first subscriber and kept alive indefinitely
-   * (clients that disconnect simply unsubscribe; the subject remains for future
-   * reconnects and new MRV pushes).
+   * Issue #1318 & #1541 — per-project SSE subjects with subscriber ref-counting.
+   * Subjects are created lazily on first subscriber and deleted when the last
+   * subscriber disconnects via RxJS `finalize()`.
    */
-  private readonly projectStreams = new Map<string, Subject<MessageEvent>>();
+  private readonly projectStreams = new Map<
+    string,
+    { subject: Subject<MessageEvent>; refCount: number }
+  >();
 
   constructor(
     private readonly stellarService: StellarService,
@@ -385,15 +348,14 @@ export class OracleService {
     }
 
     const nonceKey = `oracle:webhook:nonce:${dto.oraclePublicKey}:${dto.nonce}`;
-    const alreadySeen = await this.cacheService.get<boolean>(nonceKey);
-    if (alreadySeen) {
-      throw new UnauthorizedException('Oracle webhook payload replay detected');
-    }
-    await this.cacheService.set(
+    const acquired = await this.cacheService.setIfAbsent(
       nonceKey,
       true,
       OracleService.TIMESTAMP_SKEW_SECONDS,
     );
+    if (!acquired) {
+      throw new UnauthorizedException('Oracle webhook payload replay detected');
+    }
   }
 
   // ── Issue #474: ingestMrvData — timestamp passed correctly, rejection handled ─
@@ -440,19 +402,26 @@ export class OracleService {
         signer,
       );
     } catch (err: unknown) {
-      // Surface contract-level timestamp rejection as a 400 to the caller
-      // rather than an opaque 500. The contract returns OracleError::InvalidTimestamp (127)
-      // when the supplied timestamp is in the future relative to the ledger.
-      const message = err instanceof Error ? err.message : String(err);
-      if (message.includes('InvalidTimestamp') || message.includes('127')) {
-        throw new BadRequestException(
-          'Timestamp rejected by contract: clock skew too large. Please retry.',
+      try {
+        mapOracleContractError(err);
+      } catch (mapped: unknown) {
+        if (mapped instanceof HttpException) {
+          throw mapped;
+        }
+        // Surface contract-level timestamp rejection as a 400 to the caller
+        // rather than an opaque 500. The contract returns OracleError::InvalidTimestamp (127)
+        // when the supplied timestamp is in the future relative to the ledger.
+        const message = err instanceof Error ? err.message : String(err);
+        if (message.includes('InvalidTimestamp') || message.includes('127')) {
+          throw new BadRequestException(
+            'Timestamp rejected by contract: clock skew too large. Please retry.',
+          );
+        }
+        this.logger.error(`Contract invocation failed: ${message}`);
+        throw new InternalServerErrorException(
+          'Failed to submit MRV data to contract',
         );
       }
-      this.logger.error(`Contract invocation failed: ${message}`);
-      throw new InternalServerErrorException(
-        'Failed to submit MRV data to contract',
-      );
     }
 
     const rv = (response as Record<string, unknown>)?.returnValue;
@@ -729,10 +698,17 @@ export class OracleService {
    * Clients using the `EventSource` API reconnect automatically on disconnect.
    */
   streamProject(projectId: string): Observable<MessageEvent> {
-    if (!this.projectStreams.has(projectId)) {
-      this.projectStreams.set(projectId, new Subject<MessageEvent>());
+    let entry = this.projectStreams.get(projectId);
+    if (!entry) {
+      if (this.projectStreams.size >= OracleService.MAX_ACTIVE_STREAMS) {
+        throw new ServiceUnavailableException(
+          'Maximum number of active project streams reached',
+        );
+      }
+      entry = { subject: new Subject<MessageEvent>(), refCount: 0 };
+      this.projectStreams.set(projectId, entry);
     }
-    const subject = this.projectStreams.get(projectId)!;
+    entry.refCount++;
 
     // Keep-alive: emit a ping comment every 15 seconds.
     // SSE comment lines start with `:` — in NestJS SSE this is expressed as
@@ -748,7 +724,17 @@ export class OracleService {
       ),
     );
 
-    return merge(subject.asObservable(), keepAlive$);
+    return merge(entry.subject.asObservable(), keepAlive$).pipe(
+      finalize(() => {
+        const current = this.projectStreams.get(projectId);
+        if (!current) return;
+        current.refCount--;
+        if (current.refCount <= 0) {
+          current.subject.complete();
+          this.projectStreams.delete(projectId);
+        }
+      }),
+    );
   }
 
   /**
@@ -756,9 +742,9 @@ export class OracleService {
    * Called internally by `ingestMrvData` on each successful ingestion.
    */
   private pushMrvEvent(projectId: string, point: MrvDataPoint): void {
-    const subject = this.projectStreams.get(projectId);
-    if (subject) {
-      subject.next({ data: point });
+    const entry = this.projectStreams.get(projectId);
+    if (entry) {
+      entry.subject.next({ data: point });
     }
   }
 
@@ -781,18 +767,16 @@ export class OracleService {
     }
 
     const signer = this.keypairService.getAdminKeypair();
-    const nonceResponse = await this.stellarService.invokeContract(
+    const nonceRetval = await this.stellarService.readContract(
       this.contractId,
       'get_nonce',
       [nativeToScVal(signer.publicKey(), { type: 'address' })],
-      signer,
     );
-    const nonce = (
-      scValToNative(
-        (nonceResponse as unknown as Record<string, unknown>)
-          .returnValue as Parameters<typeof scValToNative>[0],
-      ) as bigint
-    ).toString();
+    const nonce = nonceRetval
+      ? BigInt(
+          scValToNative(nonceRetval) as string | number | bigint,
+        ).toString()
+      : '0';
 
     const args = [
       nativeToScVal(signer.publicKey(), { type: 'address' }),
