@@ -19,6 +19,7 @@ import {
   RETIREMENT_REPOSITORY,
 } from './retirement.repository';
 import { NonceService } from '../common/nonce.service';
+import { AdminGuard } from '../admin/admin.guard';
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import { NonceService } from '../common/nonce.service';
     CertHashReconciler,
     RetireTxService,
     NonceService,
+    AdminGuard,
     { provide: RETIREMENT_REPOSITORY, useClass: InMemoryRetirementRepository },
     {
       provide: EVENT_EMITTER,

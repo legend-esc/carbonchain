@@ -1,13 +1,30 @@
 <!-- Issue #1333 — offline detection banner (replaces the old inline div) -->
+<a class="skip-link" href="#main-content">{{ 'nav.skipToMain' | translate }}</a>
 <app-offline-banner />
 
 <header class="app-header">
   <span class="logo">🌿 CarbonChain</span>
-  <nav>
-    <a routerLink="/dashboard">{{ 'nav.dashboard' | translate }}</a>
-    <a routerLink="/marketplace">{{ 'nav.marketplace' | translate }}</a>
-    <a routerLink="/retire">{{ 'nav.retire' | translate }}</a>
-    <a routerLink="/admin">Admin</a>
+  <nav [attr.aria-label]="'nav.primaryLabel' | translate">
+    <a routerLink="/dashboard" routerLinkActive="active" ariaCurrentWhenActive="page">{{
+      'nav.dashboard' | translate
+    }}</a>
+    <a routerLink="/portfolio" routerLinkActive="active" ariaCurrentWhenActive="page">{{
+      'nav.portfolio' | translate
+    }}</a>
+    <a routerLink="/projects" routerLinkActive="active" ariaCurrentWhenActive="page">{{
+      'nav.projects' | translate
+    }}</a>
+    <a routerLink="/marketplace" routerLinkActive="active" ariaCurrentWhenActive="page">{{
+      'nav.marketplace' | translate
+    }}</a>
+    <a routerLink="/retire" routerLinkActive="active" ariaCurrentWhenActive="page">{{
+      'nav.retire' | translate
+    }}</a>
+    @if (auth.isAdmin()) {
+      <a routerLink="/admin" routerLinkActive="active" ariaCurrentWhenActive="page">{{
+        'nav.admin' | translate
+      }}</a>
+    }
   </nav>
   <app-network-indicator />
   <!-- Issue #1334 — currency selector: all prices reformat app-wide -->
@@ -23,7 +40,7 @@
   <app-connect-wallet [compact]="true" />
 </header>
 
-<main>
+<main id="main-content" tabindex="-1">
   <app-breadcrumbs />
   <router-outlet />
 </main>

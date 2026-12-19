@@ -1,7 +1,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { WebhooksController } from './webhooks.controller';
+import { WebhookIpAllowlistController } from './webhook-ip-allowlist.controller';
+import { WebhookIpAllowlistGuard } from './webhook-ip-allowlist.guard';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AdminGuard } from '../admin/admin.guard';
 import { WebhooksService } from './webhooks.service';
 import { StellarService } from '../stellar/stellar.service';
 import { CacheService } from '../common/cache.service';
@@ -217,6 +222,29 @@ describe('WebhooksController', () => {
 
       expect(mockWebhooksService.getDeliveries).toHaveBeenCalledWith({});
       expect(result).toEqual(expectedResult);
+    });
+  });
+
+  describe('guards (#1545)', () => {
+    it('applies JwtAuthGuard, AdminGuard, and WebhookIpAllowlistGuard at controller level on WebhooksController', () => {
+      const guards = Reflect.getMetadata(GUARDS_METADATA, WebhooksController);
+      expect(guards).toEqual(
+        expect.arrayContaining([
+          JwtAuthGuard,
+          AdminGuard,
+          WebhookIpAllowlistGuard,
+        ]),
+      );
+    });
+
+    it('applies JwtAuthGuard and AdminGuard at controller level on WebhookIpAllowlistController', () => {
+      const guards = Reflect.getMetadata(
+        GUARDS_METADATA,
+        WebhookIpAllowlistController,
+      );
+      expect(guards).toEqual(
+        expect.arrayContaining([JwtAuthGuard, AdminGuard]),
+      );
     });
   });
 });

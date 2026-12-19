@@ -4,10 +4,10 @@ import { AuthService } from '../services/auth.service';
 import { ToastService } from '../services/toast.service';
 
 /**
- * Redirects unauthenticated users to the home page ('/') with a toast message.
+ * Redirects unauthenticated users to '/connect-wallet' with returnUrl and a toast message.
  * Authenticated users are allowed through.
  */
-export const authGuard: CanActivateFn = () => {
+export const authGuard: CanActivateFn = (_route, state) => {
   const auth = inject(AuthService);
   const router = inject(Router);
   const toast = inject(ToastService);
@@ -17,5 +17,7 @@ export const authGuard: CanActivateFn = () => {
   }
 
   toast.show('Please connect your wallet to continue', 'info');
-  return router.createUrlTree(['/']);
+  return router.createUrlTree(['/connect-wallet'], {
+    queryParams: { returnUrl: state?.url || '/dashboard' },
+  });
 };

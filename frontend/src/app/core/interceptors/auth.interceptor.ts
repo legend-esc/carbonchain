@@ -41,7 +41,9 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
       if (err.status === 401) {
         auth.clearSession();
         toast.show('Session expired, please reconnect', 'error');
-        void router.navigate(['/']);
+        const returnUrl =
+          router.url && !router.url.startsWith('/connect-wallet') ? router.url : '/dashboard';
+        void router.navigate(['/connect-wallet'], { queryParams: { returnUrl } });
       }
       return throwError(() => err as unknown);
     }),

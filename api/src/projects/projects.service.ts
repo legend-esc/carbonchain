@@ -167,9 +167,12 @@ export class ProjectsService {
     return this.entityToProfile(entity);
   }
 
-  async listProjects(): Promise<ProjectProfile[]> {
+  async listProjects(page = 1, limit = 20): Promise<ProjectProfile[]> {
     const entities = await this.projectRepo.findAll();
-    return entities.map((e) => this.entityToProfile(e));
+    const offset = (page - 1) * limit;
+    return entities
+      .slice(offset, offset + limit)
+      .map((e) => this.entityToProfile(e));
   }
 
   // ── #928: CID verification ────────────────────────────────────────────────

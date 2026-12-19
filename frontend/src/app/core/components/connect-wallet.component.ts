@@ -1,6 +1,6 @@
 import { Component, inject, input, effect } from '@angular/core';
-
 import { CommonModule } from '@angular/common';
+import { ActivatedRoute, Router } from '@angular/router';
 import { AuthService } from '../services/auth.service';
 import { StellarWalletService, WalletProvider } from '../services/stellar-wallet.service';
 import { TranslatePipe } from '../pipes/translate.pipe';
@@ -17,8 +17,13 @@ import { TranslatePipe } from '../pipes/translate.pipe';
         </span>
 
         <span class="balance" aria-live="polite">
-          @if (wallet.xlmBalance() !== null) {
+          @if (wallet.balanceError()) {
+            <span class="balance-error" [title]="wallet.balanceError()!">Balance unavailable</span>
+          } @else if (wallet.xlmBalance() !== null) {
             {{ wallet.xlmBalance()! | number: '1.7-7' }} XLM
+            @if (wallet.isAccountUnfunded()) {
+              <span class="badge badge-unfunded">Unfunded</span>
+            }
           } @else {
             <span class="balance-loading">Loading…</span>
           }
@@ -112,6 +117,14 @@ import { TranslatePipe } from '../pipes/translate.pipe';
       .balance-loading {
         opacity: 0.7;
       }
+      .balance-error {
+        color: #e53935;
+      }
+      .badge-unfunded {
+        background: #fff3e0;
+        color: #e65100;
+        margin-left: 0.35rem;
+      }
 
       .btn {
         padding: 0.4rem 1rem;
@@ -193,6 +206,8 @@ export class ConnectWalletComponent {
   readonly compact = input(false);
   protected readonly auth = inject(AuthService);
   protected readonly wallet = inject(StellarWalletService);
+  private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
   readonly adapters = this.wallet.getAvailableAdapters();
 
   // Start/stop balance polling automatically based on wallet connection state.
@@ -208,11 +223,12 @@ export class ConnectWalletComponent {
 
   async login(provider?: WalletProvider): Promise<void> {
     try {
-      if (provider) {
-        await this.wallet.connectWithProvider(provider);
-        await this.auth.login();
-      } else {
-        await this.auth.login();
+      await this.auth.login(provider);
+      const rawReturnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
+      if (rawReturnUrl && rawReturnUrl.startsWith('/') && !rawReturnUrl.startsWith('//')) {
+        await this.router.navigateByUrl(rawReturnUrl);
+      } else if (!this.compact()) {
+        await this.router.navigateByUrl('/dashboard');
       }
     } catch {
       // error already stored in auth.authError signal

@@ -151,4 +151,100 @@ describe('Environment Variable Validation (#46, #255, #923)', () => {
     const { error } = envValidationSchema.validate(env);
     expect(error).toBeUndefined();
   });
+
+  // ── #1516: ADMIN_SECRET_KEY format, CORS_ORIGINS, contract IDs, KYC secret ──
+
+  const validContractId = 'C' + 'A'.repeat(55);
+
+  it('rejects ADMIN_SECRET_KEY that is not a valid Stellar secret key', () => {
+    for (const bad of [
+      'not-a-secret',
+      'G' + 'A'.repeat(55),
+      'S' + 'A'.repeat(54),
+      'S' + 'a'.repeat(55),
+    ]) {
+      const { error } = envValidationSchema.validate({
+        ...validEnv,
+        ADMIN_SECRET_KEY: bad,
+      });
+      expect(error).toBeDefined();
+      expect(error!.message).toContain('ADMIN_SECRET_KEY');
+    }
+  });
+
+  it('accepts CORS_ORIGINS as a comma-separated list of URIs', () => {
+    const { error } = envValidationSchema.validate({
+      ...validEnv,
+      CORS_ORIGINS: 'https://app.example.com, http://localhost:4200',
+    });
+    expect(error).toBeUndefined();
+  });
+
+  it('allows CORS_ORIGINS to be omitted or empty', () => {
+    const { CORS_ORIGINS: _ignored, ...withoutCors } = validEnv;
+    expect(envValidationSchema.validate(withoutCors).error).toBeUndefined();
+    expect(
+      envValidationSchema.validate({ ...validEnv, CORS_ORIGINS: '' }).error,
+    ).toBeUndefined();
+  });
+
+  it('rejects CORS_ORIGINS containing an invalid origin', () => {
+    const { error } = envValidationSchema.validate({
+      ...validEnv,
+      CORS_ORIGINS: 'https://app.example.com,not-a-url',
+    });
+    expect(error).toBeDefined();
+    expect(error!.message).toContain('CORS_ORIGINS');
+  });
+
+  it.each([
+    'CREDIT_REGISTRY_CONTRACT_ID',
+    'MARKETPLACE_CONTRACT_ID',
+    'RETIREMENT_CONTRACT_ID',
+    'MRV_ORACLE_CONTRACT_ID',
+  ])('accepts a valid %s', (key) => {
+    const { error } = envValidationSchema.validate({
+      ...validEnv,
+      [key]: validContractId,
+    });
+    expect(error).toBeUndefined();
+  });
+
+  it.each([
+    'CREDIT_REGISTRY_CONTRACT_ID',
+    'MARKETPLACE_CONTRACT_ID',
+    'RETIREMENT_CONTRACT_ID',
+    'MRV_ORACLE_CONTRACT_ID',
+  ])('rejects a malformed %s', (key) => {
+    for (const bad of ['C123', 'G' + 'A'.repeat(55), 'C' + 'a'.repeat(55)]) {
+      const { error } = envValidationSchema.validate({
+        ...validEnv,
+        [key]: bad,
+      });
+      expect(error).toBeDefined();
+      expect(error!.message).toContain(key);
+    }
+  });
+
+  it('accepts KYC_WEBHOOK_SECRET of at least 16 characters', () => {
+    const { error } = envValidationSchema.validate({
+      ...validEnv,
+      KYC_WEBHOOK_SECRET: 'supersecretkyckey123',
+    });
+    expect(error).toBeUndefined();
+  });
+
+  it('allows KYC_WEBHOOK_SECRET to be omitted', () => {
+    const { error } = envValidationSchema.validate(validEnv);
+    expect(error).toBeUndefined();
+  });
+
+  it('rejects KYC_WEBHOOK_SECRET shorter than 16 characters when set', () => {
+    const { error } = envValidationSchema.validate({
+      ...validEnv,
+      KYC_WEBHOOK_SECRET: 'tooshort',
+    });
+    expect(error).toBeDefined();
+    expect(error!.message).toContain('KYC_WEBHOOK_SECRET');
+  });
 });

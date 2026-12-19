@@ -1,5 +1,6 @@
 import { Component, inject, signal, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { ActivatedRoute } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { RetirementRecord } from '@shared';
@@ -14,7 +15,7 @@ type VerifyState = 'idle' | 'loading' | 'verified' | 'failed' | 'error';
   standalone: true,
   imports: [CommonModule],
   template: `
-    <main class="certificate">
+    <section class="certificate" aria-label="Retirement Certificate">
       @if (loading()) {
         <p class="status">Loading certificate…</p>
       } @else if (error()) {
@@ -34,7 +35,7 @@ type VerifyState = 'idle' | 'loading' | 'verified' | 'failed' | 'error';
           <dt>Reason</dt>
           <dd>{{ record()!.reason }}</dd>
           <dt>Retired At</dt>
-          <dd>{{ record()!.retired_at | date: 'medium' }}</dd>
+          <dd>{{ record()!.retired_at * 1000 | date: 'medium' }}</dd>
           <dt>Transaction</dt>
           <dd class="mono small">{{ record()!.tx_hash }}</dd>
         </dl>
@@ -113,7 +114,7 @@ type VerifyState = 'idle' | 'loading' | 'verified' | 'failed' | 'error';
           }
         </section>
       }
-    </main>
+    </section>
   `,
   styles: [
     `
@@ -250,6 +251,7 @@ export class CertificatesComponent implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
   private readonly api = inject(ApiService);
   private readonly auth = inject(AuthService);
+  private readonly sanitizer = inject(DomSanitizer);
 
   readonly record = signal<RetirementRecord | null>(null);
   readonly loading = signal(true);
@@ -258,7 +260,7 @@ export class CertificatesComponent implements OnInit, OnDestroy {
   readonly error = signal<string | null>(null);
 
   // PDF preview
-  readonly pdfUrl = signal<string | null>(null);
+  readonly pdfUrl = signal<SafeResourceUrl | null>(null);
   readonly pdfLoading = signal(false);
   readonly pdfError = signal<string | null>(null);
 
@@ -272,7 +274,11 @@ export class CertificatesComponent implements OnInit, OnDestroy {
   readonly tonnesDisplay = () => {
     const r = this.record();
     if (!r) return '';
-    return (BigInt(r.tonnes_retired) / 1_000_000n).toString() + ' tonnes';
+    return (
+      (Number(r.tonnes_retired) / 1_000_000).toLocaleString(undefined, {
+        maximumFractionDigits: 6,
+      }) + ' tonnes'
+    );
   };
 
   async ngOnInit(): Promise<void> {
@@ -306,7 +312,7 @@ export class CertificatesComponent implements OnInit, OnDestroy {
       // Revoke any previously created URL
       if (this._pdfObjectUrl) URL.revokeObjectURL(this._pdfObjectUrl);
       this._pdfObjectUrl = URL.createObjectURL(blob);
-      this.pdfUrl.set(this._pdfObjectUrl);
+      this.pdfUrl.set(this.sanitizer.bypassSecurityTrustResourceUrl(this._pdfObjectUrl));
     } catch {
       this.pdfError.set('PDF preview unavailable. You can still download the file.');
     } finally {

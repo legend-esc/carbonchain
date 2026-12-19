@@ -5,43 +5,68 @@ import { RouterLink } from '@angular/router';
 import { ApiService } from '../core/services/api.service';
 import { firstValueFrom } from 'rxjs';
 import { ProjectProfile } from '@shared';
-import { CreditStatus } from '@shared';
+import { ProjectMapComponent } from './project-map.component';
 
 @Component({
   selector: 'app-projects-list',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, ProjectMapComponent],
   template: `
     <div class="projects">
       <div class="projects__toolbar">
         <h1>Projects</h1>
-        <div class="projects__filters">
-          <label class="field">
-            <span>Search</span>
-            <input
-              type="search"
-              placeholder="Project name…"
-              [ngModel]="searchTerm()"
-              (ngModelChange)="searchTerm.set($event); onSearchChanged()"
-            />
-          </label>
-
-          <label class="field">
-            <span>Methodology</span>
-            <select
-              [ngModel]="selectedMethodology()"
-              (ngModelChange)="selectedMethodology.set($event); onFiltersChanged()"
+        <div class="projects__controls">
+          <div class="view-toggle" role="group" aria-label="View mode">
+            <button
+              type="button"
+              class="view-toggle__btn"
+              [class.view-toggle__btn--active]="viewMode() === 'list'"
+              [attr.aria-pressed]="viewMode() === 'list'"
+              (click)="setViewMode('list')"
             >
-              <option [ngValue]="''">All</option>
-              @for (m of methodologies(); track m) {
-                <option [ngValue]="m">{{ m }}</option>
-              }
-            </select>
-          </label>
+              List
+            </button>
+            <button
+              type="button"
+              class="view-toggle__btn"
+              [class.view-toggle__btn--active]="viewMode() === 'map'"
+              [attr.aria-pressed]="viewMode() === 'map'"
+              (click)="setViewMode('map')"
+            >
+              Map
+            </button>
+          </div>
+
+          <div class="projects__filters">
+            <label class="field">
+              <span>Search</span>
+              <input
+                type="search"
+                placeholder="Project name…"
+                [ngModel]="searchTerm()"
+                (ngModelChange)="searchTerm.set($event); onSearchChanged()"
+              />
+            </label>
+
+            <label class="field">
+              <span>Methodology</span>
+              <select
+                [ngModel]="selectedMethodology()"
+                (ngModelChange)="selectedMethodology.set($event); onFiltersChanged()"
+              >
+                <option [ngValue]="''">All</option>
+                @for (m of methodologies(); track m) {
+                  <option [ngValue]="m">{{ m }}</option>
+                }
+              </select>
+            </label>
+          </div>
         </div>
       </div>
 
-      @if (error()) {
+      @if (viewMode() === 'map') {
+        <app-project-map />
+      } @else if (error()) {
         <p class="error" role="alert">{{ error() }}</p>
       } @else if (loading()) {
         <p class="status">Loading projects…</p>
@@ -108,6 +133,34 @@ import { CreditStatus } from '@shared';
       h1 {
         margin: 0;
         font-size: 1.4rem;
+      }
+      .projects__controls {
+        display: flex;
+        align-items: flex-end;
+        gap: 1rem;
+        flex-wrap: wrap;
+      }
+      .view-toggle {
+        display: inline-flex;
+        border: 1px solid #d0d7de;
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .view-toggle__btn {
+        padding: 0.48rem 0.9rem;
+        border: 0;
+        background: #fff;
+        color: #333;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .view-toggle__btn + .view-toggle__btn {
+        border-left: 1px solid #d0d7de;
+      }
+      .view-toggle__btn--active {
+        background: #1b5e20;
+        color: #fff;
       }
       .projects__filters {
         display: flex;
@@ -176,6 +229,7 @@ export class ProjectsListComponent implements OnInit {
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
 
+  readonly viewMode = signal<'list' | 'map'>('list');
   readonly searchTerm = signal('');
   readonly selectedMethodology = signal('');
 
@@ -213,6 +267,10 @@ export class ProjectsListComponent implements OnInit {
     } finally {
       this.loading.set(false);
     }
+  }
+
+  setViewMode(mode: 'list' | 'map'): void {
+    this.viewMode.set(mode);
   }
 
   onSearchChanged(): void {

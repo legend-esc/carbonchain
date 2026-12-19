@@ -796,7 +796,13 @@ export class CreditsService {
     );
   }
 
-  async listCreditsByProject(projectId: string): Promise<string[]> {
+  async listCreditsByProject(
+    projectId: string,
+    page = 1,
+    limit = 20,
+  ): Promise<{ data: string[]; total: number; page: number; limit: number }> {
+    const safePage = Math.max(1, Math.floor(Number(page)) || 1);
+    const safeLimit = Math.min(Math.max(1, Math.floor(Number(limit)) || 1), 100);
     try {
       this.logger.log(`Listing credits for project: ${projectId}`);
       const args = [nativeToScVal(projectId, { type: 'string' })];
@@ -805,14 +811,20 @@ export class CreditsService {
         'list_credits_by_project',
         args,
       );
-      if (!retval) return [];
+      if (!retval) {
+        return { data: [], total: 0, page: safePage, limit: safeLimit };
+      }
       const native = scValToNative(retval) as Buffer[];
-      return native.map((buf) => buf.toString('hex'));
+      const all = native.map((buf) => buf.toString('hex'));
+      const total = all.length;
+      const start = (safePage - 1) * safeLimit;
+      const data = all.slice(start, start + safeLimit);
+      return { data, total, page: safePage, limit: safeLimit };
     } catch (error: unknown) {
       this.logger.error(
         `Failed to list credits for project ${projectId}: ${(error as Error).message}`,
       );
-      return [];
+      return { data: [], total: 0, page: safePage, limit: safeLimit };
     }
   }
 

@@ -11,9 +11,9 @@
  * component degrades gracefully (loading/error states) if the library or the
  * project API is unavailable.
  *
- * Popup card content is built from Angular template bindings (see
- * project-map.component.html); a minimal HTML string is passed into Leaflet
- * and the Angular-rendered element is cloned into the popup's DOM node.
+ * Popup card content is built from Angular template bindings; a minimal HTML
+ * string is passed into Leaflet and link clicks are intercepted to navigate
+ * via Angular Router without a full page reload.
  */
 import {
   Component,
@@ -26,7 +26,7 @@ import {
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RouterModule } from '@angular/router';
+import { Router, RouterModule } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { ApiService } from '../core/services/api.service';
 import { ProjectProfile } from '@shared';
@@ -93,7 +93,7 @@ export interface MapProject extends ProjectProfile {
           <dt>Price</dt>
           <dd>{{ p.price_per_tonne_xlm ? p.price_per_tonne_xlm + ' XLM/t' : '—' }}</dd>
         </dl>
-        <a class="map-popup__link" [href]="'/projects/' + p.id">View project →</a>
+        <a class="map-popup__link" [routerLink]="['/projects', p.id]">View project →</a>
       </div>
     }
   `,
@@ -194,6 +194,7 @@ export class ProjectMapComponent implements OnInit, AfterViewInit, OnDestroy {
   @ViewChild('popupTpl') private popupTplRef?: ElementRef<HTMLDivElement>;
 
   private readonly api = inject(ApiService);
+  private readonly router = inject(Router);
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -207,14 +208,27 @@ export class ProjectMapComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   ngAfterViewInit(): void {
-    // Map is initialised once both the container and the project list are ready.
-    // The projects list may resolve first; initMap() is also called there.
+    // Intercept clicks on popup anchor tags so navigation uses Angular Router
+    // instead of triggering a full browser reload.
+    this.mapContainerRef?.nativeElement.addEventListener('click', this.onMapContainerClick);
   }
 
   ngOnDestroy(): void {
+    this.mapContainerRef?.nativeElement.removeEventListener('click', this.onMapContainerClick);
     this.map?.remove();
     this.map = null;
   }
+
+  private readonly onMapContainerClick = (event: Event): void => {
+    const link = (event.target as HTMLElement | null)?.closest(
+      'a[data-project-id]',
+    ) as HTMLAnchorElement | null;
+    if (!link) return;
+    const projectId = link.getAttribute('data-project-id');
+    if (!projectId) return;
+    event.preventDefault();
+    void this.router.navigate(['/projects', projectId]);
+  };
 
   private async loadProjects(): Promise<void> {
     try {
@@ -354,7 +368,7 @@ export class ProjectMapComponent implements OnInit, AfterViewInit, OnDestroy {
           <tr><td style="color:#666;font-size:11px;text-transform:uppercase;padding:1px 4px 1px 0">Tonnes</td><td>${tonnes}</td></tr>
           <tr><td style="color:#666;font-size:11px;text-transform:uppercase;padding:1px 4px 1px 0">Price</td><td>${price}</td></tr>
         </table>
-        <a href="${href}" style="display:inline-block;margin-top:6px;font-size:12px;color:#1976d2;font-weight:600">View project →</a>
+        <a href="${href}" data-project-id="${this.escapeHtml(project.id)}" class="map-popup__link" style="display:inline-block;margin-top:6px;font-size:12px;color:#1976d2;font-weight:600">View project →</a>
       </div>`;
   }
 

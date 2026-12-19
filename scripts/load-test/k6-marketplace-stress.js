@@ -26,6 +26,7 @@ const buildTxLatency = new Trend('marketplace_build_tx_latency', true);
 
 // ── Configuration ────────────────────────────────────────────────────────────
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
+const DURATION_OVERRIDE = __ENV.DURATION_OVERRIDE || '';
 const API_BASE = `${BASE_URL}/api/v1`;
 const JWT_TOKEN = __ENV.JWT_TOKEN || '';
 const BUYER_PUBLIC_KEY =
@@ -39,11 +40,13 @@ export const options = {
     marketplace_order_stress: {
       executor: 'ramping-vus',
       startVUs: 1,
-      stages: [
-        { duration: '5m', target: 50 }, // 5-minute ramp-up to 50 VUs
-        { duration: '2m', target: 50 }, // hold peak concurrency
-        { duration: '30s', target: 0 }, // graceful ramp-down
-      ],
+      stages: DURATION_OVERRIDE
+        ? [{ duration: DURATION_OVERRIDE, target: 50 }]
+        : [
+            { duration: '5m', target: 50 }, // 5-minute ramp-up to 50 VUs
+            { duration: '2m', target: 50 }, // hold peak concurrency
+            { duration: '30s', target: 0 }, // graceful ramp-down
+          ],
       gracefulRampDown: '30s',
       tags: { scenario: 'marketplace_stress' },
     },

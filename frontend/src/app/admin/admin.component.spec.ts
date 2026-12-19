@@ -274,4 +274,42 @@ describe('AdminComponent', () => {
     // contractPaused() must NOT return true when unknown
     expect((component as any)['contractPaused']()).toBe(false);
   });
+
+  // ── #1582: landmarks, headings, Escape-to-close, address validation ──────
+
+  it('renders no nested <main> and exactly one <h1> on /admin', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.querySelectorAll('main').length).toBe(0);
+    expect(el.querySelectorAll('h1').length).toBe(1);
+  });
+
+  it('closes pause and slash modals on Escape key', () => {
+    (component as any).openPauseConfirm();
+    expect((component as any)['showPauseConfirm']()).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect((component as any)['showPauseConfirm']()).toBe(false);
+
+    (component as any).openSlashConfirm();
+    expect((component as any)['showSlashConfirm']()).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect((component as any)['showSlashConfirm']()).toBe(false);
+  });
+
+  it('validates Stellar address on stake-check-address input', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const input: HTMLInputElement = fixture.nativeElement.querySelector('#stake-check-address');
+    input.value = 'invalid-addr';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Enter a valid Stellar G… address.');
+  });
 });

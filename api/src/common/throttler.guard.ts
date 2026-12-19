@@ -8,6 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { GqlExecutionContext } from '@nestjs/graphql';
 import { Request, Response } from 'express';
 import { CacheService } from './cache.service';
 
@@ -63,7 +64,7 @@ export const AccountThrottle =
     return descriptor;
   };
 
-interface HitRecord {
+export interface HitRecord {
   count: number;
   resetAt: number;
 }
@@ -161,14 +162,14 @@ const DEFAULT_TRUSTED_PROXY_CIDRS = [
  * Bounds for the in-memory fallback store. Expired entries are reaped on every
  * write and by a shared background sweep so the map cannot grow without limit.
  */
-const MAX_STORE_ENTRIES = 100_000;
+export const MAX_STORE_ENTRIES = 100_000;
 const STORE_SWEEP_INTERVAL_MS = 60_000;
 
 /**
  * Remove expired entries from a store and, if it is still over the cap, prune
  * the oldest (soonest-to-expire) entries first.
  */
-function sweepStore(store: Map<string, HitRecord>): void {
+export function sweepStore(store: Map<string, HitRecord>): void {
   const now = Date.now();
   for (const [key, record] of store) {
     if (now > record.resetAt) store.delete(key);
@@ -247,16 +248,16 @@ function registerStore(store: Map<string, HitRecord>): void {
 @Injectable()
 export class ThrottlerGuard implements CanActivate {
   /** Fallback in-memory store used when Redis is not available. */
-  private readonly store = new Map<string, HitRecord>();
+  protected readonly store = new Map<string, HitRecord>();
   private readonly skipCidrs: CidrEntry[];
   private readonly trustedProxies: CidrEntry[];
   /** Issue #945: when false, x-forwarded-for is completely ignored. */
   private readonly trustProxy: boolean;
-  private readonly logger = new Logger(ThrottlerGuard.name);
+  protected readonly logger = new Logger(ThrottlerGuard.name);
 
   constructor(
-    private readonly reflector: Reflector,
-    @Optional() private readonly cache?: CacheService,
+    protected readonly reflector: Reflector,
+    @Optional() protected readonly cache?: CacheService,
   ) {
     const raw = process.env['THROTTLER_SKIP_IPS'] ?? '';
     this.skipCidrs = raw
@@ -335,8 +336,8 @@ export class ThrottlerGuard implements CanActivate {
     context: ExecutionContext,
     options: ThrottleOptions,
   ): Promise<boolean> {
-    const req = context.switchToHttp().getRequest<Request>();
-    const res = context.switchToHttp().getResponse?.();
+    const { req, res } = this.extractReqRes(context);
+    if (!req) return true;
     const ip = this.extractIp(req);
 
     // Silently bypass throttling for IPs in the skip list.
@@ -396,8 +397,8 @@ export class ThrottlerGuard implements CanActivate {
     context: ExecutionContext,
     options: AccountThrottleOptions,
   ): Promise<boolean> {
-    const req = context.switchToHttp().getRequest<Request>();
-    const res = context.switchToHttp().getResponse?.();
+    const { req, res } = this.extractReqRes(context);
+    if (!req) return true;
     const ip = this.extractIp(req);
     const ttlSeconds = Math.ceil(options.ttl / 1000);
 
@@ -510,7 +511,61 @@ export class ThrottlerGuard implements CanActivate {
    * untrusted hop as the real client IP. This prevents a client from injecting
    * arbitrary leftmost hops to impersonate a different IP.
    */
-  private extractIp(req: Request): string {
+  /**
+   * Safely extract Express Request and Response across HTTP, GraphQL, and
+   * WebSocket execution contexts without throwing TypeError when HTTP
+   * request/response objects are absent.
+   */
+  protected extractReqRes(context: ExecutionContext): {
+    req?: Request;
+    res?: Response;
+  } {
+    const type =
+      typeof context.getType === 'function'
+        ? context.getType<string>()
+        : 'http';
+
+    if (type === 'graphql') {
+      try {
+        const gqlCtx = GqlExecutionContext.create(context).getContext<{
+          req?: Request;
+          res?: Response;
+        }>();
+        return { req: gqlCtx?.req, res: gqlCtx?.res };
+      } catch {
+        return {};
+      }
+    }
+
+    if (type === 'ws') {
+      try {
+        const client = context.switchToWs?.().getClient<{
+          handshake?: {
+            headers?: Record<string, string | string[]>;
+            address?: string;
+          };
+        }>();
+        if (client?.handshake) {
+          const syntheticReq = {
+            headers: client.handshake.headers ?? {},
+            socket: { remoteAddress: client.handshake.address ?? 'unknown' },
+          } as unknown as Request;
+          return { req: syntheticReq, res: undefined };
+        }
+      } catch {
+        return {};
+      }
+      return {};
+    }
+
+    const http = context.switchToHttp?.();
+    return {
+      req: http?.getRequest?.(),
+      res: http?.getResponse?.(),
+    };
+  }
+
+  protected extractIp(req: Request): string {
     const socketIp = req.socket?.remoteAddress ?? 'unknown';
 
     // Issue #945 — when trust is disabled, always use the socket peer.

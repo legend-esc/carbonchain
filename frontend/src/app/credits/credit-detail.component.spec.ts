@@ -6,6 +6,7 @@ import { CreditDetailComponent } from './credit-detail.component';
 import { ApiService } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
+import { CreditStore } from '../core/store/credit.store';
 import { CreditStatus } from '@shared';
 
 const MOCK_CREDIT = {
@@ -27,17 +28,34 @@ const MOCK_PROVENANCE = [
   { action: 'approved', actor: 'GVER', timestamp: 1700000100, detail: 'VCS review passed' },
 ];
 
+const MOCK_MRV_HISTORY = [
+  {
+    measurement_date: 1700000000000,
+    tonnes_sequestered: '500000',
+    oracle: 'GORACLE123456789',
+    anomaly_flag: false,
+  },
+];
+
 describe('CreditDetailComponent', () => {
   let fixture: ComponentFixture<CreditDetailComponent>;
   let component: CreditDetailComponent;
   let getCredit: ReturnType<typeof vi.fn>;
   let getCreditProvenance: ReturnType<typeof vi.fn>;
+  let getOracleHistory: ReturnType<typeof vi.fn>;
+  let storeCredits: ReturnType<typeof signal<typeof MOCK_CREDIT[]>>;
+  let loadByProject: ReturnType<typeof vi.fn>;
   let navigate: ReturnType<typeof vi.fn>;
   let publicKey: ReturnType<typeof signal<string | null>>;
 
   beforeEach(async () => {
     getCredit = vi.fn().mockReturnValue(of(MOCK_CREDIT));
     getCreditProvenance = vi.fn().mockReturnValue(of(MOCK_PROVENANCE));
+    getOracleHistory = vi.fn().mockReturnValue(
+      of({ data: MOCK_MRV_HISTORY, total: 1, page: 1, pageSize: 20 }),
+    );
+    storeCredits = signal<typeof MOCK_CREDIT[]>([]);
+    loadByProject = vi.fn().mockResolvedValue(undefined);
     navigate = vi.fn();
     publicKey = signal<string | null>('GABC');
 
@@ -45,11 +63,12 @@ describe('CreditDetailComponent', () => {
     await TestBed.configureTestingModule({
       imports: [CreditDetailComponent],
       providers: [
-        { provide: ApiService, useValue: { getCredit, getCreditProvenance } },
+        { provide: ApiService, useValue: { getCredit, getCreditProvenance, getOracleHistory } },
         { provide: Router, useValue: { navigate } },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => 'abc123' } } } },
         { provide: AuthService, useValue: { isAuthenticated: signal(true), token: signal('tok') } },
         { provide: StellarWalletService, useValue: { publicKey } },
+        { provide: CreditStore, useValue: { credits: storeCredits, loadByProject } },
       ],
     }).compileComponents();
 
@@ -115,5 +134,37 @@ describe('CreditDetailComponent', () => {
 
   it('formatTonnes should convert units correctly', () => {
     expect(component.formatTonnes('1000000')).toBe('1 t');
+  });
+
+  it('should load and render MRV history for the credit project', () => {
+    expect(getOracleHistory).toHaveBeenCalledWith('proj_1');
+    expect(component.mrvHistory()).toEqual(MOCK_MRV_HISTORY);
+    const el: HTMLElement = fixture.nativeElement;
+    const rows = el.querySelectorAll('.mrv-table tbody tr');
+    expect(rows.length).toBe(1);
+    expect(el.textContent).toContain('0.5 t');
+  });
+
+  it('should render issued_at in the actual year rather than 1970', () => {
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.textContent).toContain('2023');
+    expect(el.textContent).not.toContain('1970');
+  });
+
+  it('should compute maxSplitTonnes without going negative for credits under 1.1 t', () => {
+    component.credit.set({ ...MOCK_CREDIT, tonnes: '500000' });
+    expect(component.maxSplitTonnes()).toBe(0.4);
+
+    component.credit.set({ ...MOCK_CREDIT, tonnes: '50000' });
+    expect(component.maxSplitTonnes()).toBe(0);
+  });
+
+  it('should filter eligibleCredits to only credits owned by the same owner', () => {
+    storeCredits.set([
+      MOCK_CREDIT,
+      { ...MOCK_CREDIT, id: 'same-owner', owner: 'GABC' },
+      { ...MOCK_CREDIT, id: 'other-owner', owner: 'GOTHER' },
+    ]);
+    expect(component.eligibleCredits().map((c) => c.id)).toEqual(['same-owner']);
   });
 });

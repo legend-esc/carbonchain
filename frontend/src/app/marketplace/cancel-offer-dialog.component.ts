@@ -1,6 +1,7 @@
 import { Component, computed, input, output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Offer } from '@shared';
+import { PriceDisplayComponent } from '../shared/components/price-display.component';
 
 /** Base Stellar transaction fee per operation (100 stroops). */
 const BASE_FEE_STROOPS = 100;
@@ -10,7 +11,7 @@ const DEFAULT_RESOURCE_FEE_STROOPS = 100_000;
 @Component({
   selector: 'app-cancel-offer-dialog',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, PriceDisplayComponent],
   template: `
     <div
       class="cancel-dialog"
@@ -36,23 +37,25 @@ const DEFAULT_RESOURCE_FEE_STROOPS = 100_000;
         <dd>{{ formatTonnes(offer().tonnes_available) }}</dd>
 
         <dt>Listed Price</dt>
-        <dd>{{ formatPrice(offer()) }}</dd>
+        <dd>
+          <app-price-display [stroops]="offer().price_raw ?? offer().price_amount ?? offer().price_xlm" />
+        </dd>
       </dl>
 
       <section class="fee-breakdown" aria-label="Estimated network gas fee breakdown">
         <h3>Estimated Network Gas Fee</h3>
         <dl class="fee-list">
           <dt>Base Network Fee</dt>
-          <dd>{{ formatXlm(baseFeeStroops) }} ({{ baseFeeStroops }} stroops)</dd>
+          <dd><app-price-display [stroops]="baseFeeStroops" /> ({{ baseFeeStroops }} stroops)</dd>
 
           <dt>Estimated Resource Fee</dt>
           <dd>
-            {{ formatXlm(resourceFeeStroops()) }} ({{ resourceFeeStroops() | number }} stroops)
+            <app-price-display [stroops]="resourceFeeStroops()" /> ({{ resourceFeeStroops() | number }} stroops)
           </dd>
 
           <dt class="total-label">Total Estimated Fee</dt>
           <dd class="total-value">
-            {{ formatXlm(totalFeeStroops()) }} ({{ totalFeeStroops() | number }} stroops)
+            <app-price-display [stroops]="totalFeeStroops()" /> ({{ totalFeeStroops() | number }} stroops)
           </dd>
         </dl>
       </section>

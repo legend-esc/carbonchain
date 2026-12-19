@@ -562,6 +562,52 @@ describe('StellarService - sequence number integration', () => {
     });
   });
 
+  describe('onModuleInit endpoint URL resolution (#1550)', () => {
+    it('prefers STELLAR_HORIZON_URL and STELLAR_SOROBAN_RPC over legacy env vars', async () => {
+      const { Horizon, rpc } = jest.requireMock<
+        typeof import('@stellar/stellar-sdk')
+      >('@stellar/stellar-sdk');
+      (Horizon.Server as jest.Mock).mockClear();
+      (rpc.Server as jest.Mock).mockClear();
+
+      const mod = await buildModule({
+        STELLAR_HORIZON_URL: 'https://horizon.stellar.org',
+        STELLAR_SOROBAN_RPC: 'https://soroban-mainnet.stellar.org',
+        HORIZON_URL: 'https://horizon-testnet.stellar.org',
+        SOROBAN_RPC_URL: 'https://soroban-testnet.stellar.org',
+      });
+      const svc = mod.get<StellarService>(StellarService);
+      svc.onModuleInit();
+
+      expect(Horizon.Server).toHaveBeenCalledWith('https://horizon.stellar.org');
+      expect(rpc.Server).toHaveBeenCalledWith(
+        'https://soroban-mainnet.stellar.org',
+      );
+    });
+
+    it('falls back to HORIZON_URL and SOROBAN_RPC_URL when STELLAR_* vars are unset', async () => {
+      const { Horizon, rpc } = jest.requireMock<
+        typeof import('@stellar/stellar-sdk')
+      >('@stellar/stellar-sdk');
+      (Horizon.Server as jest.Mock).mockClear();
+      (rpc.Server as jest.Mock).mockClear();
+
+      const mod = await buildModule({
+        HORIZON_URL: 'https://legacy-horizon.example.com',
+        SOROBAN_RPC_URL: 'https://legacy-soroban.example.com',
+      });
+      const svc = mod.get<StellarService>(StellarService);
+      svc.onModuleInit();
+
+      expect(Horizon.Server).toHaveBeenCalledWith(
+        'https://legacy-horizon.example.com',
+      );
+      expect(rpc.Server).toHaveBeenCalledWith(
+        'https://legacy-soroban.example.com',
+      );
+    });
+  });
+
   // ── submitTransaction (#1178) ──────────────────────────────────────────────
 
   describe('submitTransaction (#1178)', () => {

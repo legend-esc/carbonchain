@@ -15,12 +15,13 @@
  * production — it returns an empty array and is wired to
  * `GET /marketplace/candles` so the shape is established.
  */
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, MoreThanOrEqual, Repository } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { CreditEntity } from '../credits/credit.entity';
 import { RetirementEntity } from '../retirement/retirement.entity';
+import { EventEntity } from '../events/event.entity';
 
 // ── Public types ───────────────────────────────���──────────────────────────────
 
@@ -80,6 +81,10 @@ export class WashTradingDetectorService {
 
     @InjectRepository(RetirementEntity)
     private readonly retirementRepository: Repository<RetirementEntity>,
+
+    @Optional()
+    @InjectRepository(EventEntity)
+    private readonly eventRepository?: Repository<EventEntity>,
   ) {
     const hours =
       parseInt(process.env['WASH_TRADE_WINDOW_HOURS'] ?? '', 10) ||
@@ -99,13 +104,16 @@ export class WashTradingDetectorService {
     this.logger.log('[#1321] Starting wash-trade detection scan');
 
     const cutoff = Date.now() - this.windowMs;
+    const cutoffSec = Math.floor(cutoff / 1000);
     const newSuspicious = new Set<string>();
 
-    // Load retirement records as the proxy for ownership transfers.
-    // Each retirement represents: seller (credit.issuer/previous owner) → buyer.
+    // Load only recent retirement records within the detection window.
     let retirements: RetirementEntity[];
     try {
-      retirements = await this.retirementRepository.find();
+      retirements = await this.retirementRepository.find({
+        select: ['id', 'creditId', 'buyer', 'retiredAt'],
+        where: { retiredAt: MoreThanOrEqual(cutoffSec) },
+      });
     } catch (err) {
       this.logger.error(
         `[#1321] Failed to load retirements: ${(err as Error).message}`,
@@ -139,10 +147,63 @@ export class WashTradingDetectorService {
       tradesByCredit.set(r.creditId, existing);
     }
 
-    // Load credits to resolve current owner for 2-party loop detection.
+    // Optionally incorporate transfer events from EventEntity when available.
+    if (this.eventRepository) {
+      try {
+        const events = await this.eventRepository.find({
+          select: ['id', 'eventType', 'timestamp', 'data'],
+          where: {
+            eventType: In(['CreditTransferred', 'Transfer']),
+            timestamp: MoreThanOrEqual(cutoffSec),
+          },
+        });
+
+        for (const ev of events) {
+          const timestampMs =
+            Number(ev.timestamp) > 1e12
+              ? Number(ev.timestamp)
+              : Number(ev.timestamp) * 1000;
+          if (timestampMs < cutoff) continue;
+
+          const creditId =
+            typeof ev.data?.creditId === 'string' ? ev.data.creditId : null;
+          const from = typeof ev.data?.from === 'string' ? ev.data.from : '';
+          const to = typeof ev.data?.to === 'string' ? ev.data.to : '';
+          if (!creditId || !to) continue;
+
+          const existing = tradesByCredit.get(creditId) ?? [];
+          existing.push({
+            from,
+            to,
+            creditId,
+            timestamp: timestampMs,
+            tradeId: ev.id,
+          });
+          tradesByCredit.set(creditId, existing);
+        }
+      } catch (err) {
+        this.logger.warn(
+          `[#1321] Failed to load transfer events: ${(err as Error).message}`,
+        );
+      }
+    }
+
+    const referencedCreditIds = Array.from(tradesByCredit.keys());
+    if (referencedCreditIds.length === 0) {
+      this.suspiciousCreditIds = newSuspicious;
+      this.logger.log(
+        `[#1321] Wash-trade scan complete — 0 suspicious credit(s) flagged`,
+      );
+      return;
+    }
+
+    // Load only referenced credits with minimal column projection.
     let credits: CreditEntity[];
     try {
-      credits = await this.creditRepository.find();
+      credits = await this.creditRepository.find({
+        select: ['id', 'owner'],
+        where: { id: In(referencedCreditIds) },
+      });
     } catch (err) {
       this.logger.error(
         `[#1321] Failed to load credits: ${(err as Error).message}`,
@@ -157,15 +218,10 @@ export class WashTradingDetectorService {
       const currentOwner = creditOwnerMap.get(creditId);
       if (!currentOwner) continue;
 
-      // Collect all unique buyers seen in the window for this credit.
+      // Collect all buyers seen in the window for this credit.
       const buyers = trades.map((t) => t.to);
 
-      // 2-party loop: issuer/seller of a retirement is the current owner,
-      // meaning the credit has cycled back.
-      // Since we don't have the `from` field, detect by checking whether
-      // the current owner appears as a buyer in a prior retirement within
-      // the window (i.e., they once received it, then sold and re-acquired it).
-      if (this.has2PartyLoop(buyers, currentOwner)) {
+      if (this.has2PartyLoop(buyers, currentOwner, trades)) {
         newSuspicious.add(creditId);
         this.logger.warn(
           `[#1321] Potential wash trade detected (2-party loop) for credit ${creditId} — ` +
@@ -192,27 +248,47 @@ export class WashTradingDetectorService {
   // ── Detection helpers ──────────────────────────────────────────────────────
 
   /**
-   * Returns true if `currentOwner` appears in the `buyers` list, indicating
-   * the credit has returned to them (A→…→A).
+   * Returns true if there is a 2-party loop (A→B→A):
+   * - Either explicit transfer edges contain a reciprocal pair (from→to and to→from)
+   *   with distinct counterparties, OR
+   * - `currentOwner` appears in `buyers` alongside at least one other distinct
+   *   counterparty (`distinctBuyers.size >= 2`), preventing single-owner
+   *   self-retirements from being flagged as wash trades.
    */
-  private has2PartyLoop(buyers: string[], currentOwner: string): boolean {
-    return buyers.includes(currentOwner);
+  private has2PartyLoop(
+    buyers: string[],
+    currentOwner: string,
+    trades: TradeRecord[] = [],
+  ): boolean {
+    const directedEdges = new Set<string>();
+    for (const t of trades) {
+      if (t.from && t.to && t.from !== t.to) {
+        directedEdges.add(`${t.from}->${t.to}`);
+        if (directedEdges.has(`${t.to}->${t.from}`)) {
+          return true;
+        }
+      }
+    }
+
+    const distinctBuyers = new Set(buyers);
+    return distinctBuyers.has(currentOwner) && distinctBuyers.size >= 2;
   }
 
   /**
    * Returns true if there is a 3-party cycle in `buyers` including `currentOwner`.
-   * Uses a simple set-intersection approach: if any buyer in the list also
-   * appears as a predecessor in the chain, we have a cycle.
-   *
-   * With only buyer addresses (no explicit seller chain), this checks whether
-   * the same address appears at least twice in the buyer list (indicating it
-   * received and then sent the credit back into the pool more than once).
+   * Requires at least 2 distinct buyers in the window so repeated partial
+   * self-retirements by a single owner are never flagged.
    */
   private has3PartyLoop(buyers: string[], currentOwner: string): boolean {
+    const distinct = new Set(buyers);
+    if (distinct.size < 2) {
+      return false;
+    }
+
     const seen = new Set<string>();
     for (const b of buyers) {
       if (seen.has(b)) {
-        // Address appears as buyer more than once — indicative of a cycle.
+        // Address appears as buyer more than once with multiple counterparties.
         return true;
       }
       seen.add(b);

@@ -172,19 +172,21 @@ redisSentinel:
         cpu: 200m
         memory: 128Mi
 
-# Prometheus Operator monitoring (ServiceMonitor & PrometheusRule)
-monitoring:
-  serviceMonitor:
-    enabled: false
-    interval: 30s
-    scrapeTimeout: 10s
-    path: /metrics
-    labels: {}
-  prometheusRule:
-    enabled: false
-    labels: {}
-    rules:
-      high5xxErrorRateThreshold: 0.05
-      highLatencyP95Seconds: 0.5
-      dbPoolSaturationThreshold: 0.85
-      sorobanRpcErrorRateThreshold: 0.1
+# PodDisruptionBudgets (#1603)
+pdb:
+  api:
+    enabled: true
+    minAvailable: 1
+  redis:
+    enabled: true
+    minAvailable: 2
+  redisSentinel:
+    enabled: true
+    minAvailable: 2
+
+# NetworkPolicies (#1603)
+networkPolicy:
+  enabled: true
+  # Optional namespaceSelector for ingress controller / Prometheus scraper pods
+  ingressControllerNamespaceSelector: {}
+  prometheusNamespaceSelector: {}
