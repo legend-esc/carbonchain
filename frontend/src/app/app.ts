@@ -1,4 +1,4 @@
-import { Component, effect, inject, OnInit } from '@angular/core';
+import { Component, effect, inject, OnDestroy, OnInit } from '@angular/core';
 import { RouterOutlet, RouterLink } from '@angular/router';
 import { SwUpdate } from '@angular/service-worker';
 import { ConnectWalletComponent } from './core/components/connect-wallet.component';
@@ -46,7 +46,7 @@ import { CurrencyStateService } from './shared/services/currency-state.service';
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
-export class App implements OnInit {
+export class App implements OnInit, OnDestroy {
   readonly theme = inject(ThemeService);
   readonly onlineStatus = inject(OnlineStatusService);
   private readonly swUpdate = inject(SwUpdate, { optional: true });
@@ -68,6 +68,13 @@ export class App implements OnInit {
     this.checkForSwUpdate();
     // Issue #1334 — kick off exchange rate fetch; falls back silently on failure
     void this.currencyState.loadRates();
+    if (this.marketEvents) {
+      void this.marketEvents.load().then(() => this.marketEvents?.startPolling());
+    }
+  }
+
+  ngOnDestroy(): void {
+    this.marketEvents?.stopPolling();
   }
 
   private setupLiveAnnouncements(): void {

@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { Offer } from '@shared';
 
@@ -6,11 +7,14 @@ import { WatchlistStore, defaultOfferKey, priceOf } from './watchlist.store';
 import {
   MarketEventsStore,
   buildHistory,
+  LIVE_POLL_INTERVAL_MS,
   PRICE_HISTORY_TTL_MS,
   type PricePoint,
 } from './market-events.store';
 import { ApiService, type SorobanEvent } from '../services/api.service';
 import { networkSignal, walletAddressSignal } from '../services/wallet-state.signals';
+import { LiveAnnouncerService } from '../../a11y/live-announcer.service';
+import { App } from '../../app';
 
 function offer(over: Partial<Offer> & { id: string }): Offer {
   return {
@@ -245,12 +249,139 @@ describe('MarketEventsStore', () => {
     expect(getEvents).toHaveBeenCalledTimes(8);
   });
 
-  it('refetches once the TTL has elapsed', async () => {
-    await store.load();
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + PRICE_HISTORY_TTL_MS + 1);
-    await store.load();
+  it('refetches once the TTL has elapsed even after an earlier cached load', async () => {
+    const baseTime = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseTime);
+
+    await store.load(false);
+    // Second load within TTL evaluates isStale() === false
+    await store.load(false);
+    expect(getEvents).toHaveBeenCalledTimes(4);
+    expect(store.isStale()).toBe(false);
+
+    // Advance past TTL: isStale() must not be stuck at false
+    nowSpy.mockReturnValue(baseTime + PRICE_HISTORY_TTL_MS + 1);
+    expect(store.isStale()).toBe(true);
+    await store.load(false);
     expect(getEvents).toHaveBeenCalledTimes(8);
     vi.restoreAllMocks();
+  });
+
+  it('appends live events without duplicates and updates history', async () => {
+    await store.load();
+    expect(store.events()).toHaveLength(1);
+
+    // Duplicate id is ignored
+    store.appendEvent(event('e1', 'OfferListed', 1, { project_id: 'p1', price_xlm: '10000000' }));
+    expect(store.events()).toHaveLength(1);
+
+    // New OfferPriceChanged updates events and history
+    store.appendEvent(
+      event('e2', 'OfferPriceChanged', 200, { project_id: 'p1', price_xlm: '12500000' }),
+    );
+    expect(store.events()).toHaveLength(2);
+    expect(store.historyFor('p1').map((p) => p.price)).toEqual([10_000_000, 12_500_000]);
+  });
+
+  it('polls latest events and skips polling while document is hidden', async () => {
+    vi.useFakeTimers();
+    await store.load();
+    expect(getEvents).toHaveBeenCalledTimes(4);
+
+    getEvents.mockImplementation(({ eventType }: { eventType: string }) => {
+      if (eventType === 'OfferFilled') {
+        return of({
+          events: [
+            event('e-fill', 'OfferFilled', 300, {
+              project_id: 'p1',
+              offer_id: '42',
+              price_xlm: '11000000',
+            }),
+          ],
+          nextCursor: null,
+        });
+      }
+      return of({ events: [], nextCursor: null });
+    });
+
+    store.startPolling(LIVE_POLL_INTERVAL_MS);
+
+    // Hidden tab skips interval poll
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_INTERVAL_MS);
+    expect(getEvents).toHaveBeenCalledTimes(4);
+
+    // Visible tab polls and ingests OfferFilled
+    visSpy.mockReturnValue('visible');
+    await vi.advanceTimersByTimeAsync(LIVE_POLL_INTERVAL_MS);
+    expect(getEvents).toHaveBeenCalledTimes(8);
+    expect(store.events().some((e) => e.id === 'e-fill')).toBe(true);
+
+    store.stopPolling();
+    visSpy.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it('triggers App.setupLiveAnnouncements() on incoming OfferFilled and OfferPriceChanged events', async () => {
+    const announceOrderFill = vi.fn();
+    const announcePriceChange = vi.fn();
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [App],
+      providers: [
+        provideRouter([]),
+        { provide: ApiService, useValue: { getEvents } },
+        {
+          provide: LiveAnnouncerService,
+          useValue: {
+            announceWalletState: vi.fn(),
+            announceTxStatus: vi.fn(),
+            announceOrderFill,
+            announcePriceChange,
+          },
+        },
+      ],
+    });
+
+    const appStore = TestBed.inject(MarketEventsStore);
+    const fixture = TestBed.createComponent(App);
+    // Seed initial history
+    await appStore.load();
+    fixture.detectChanges();
+    expect(announceOrderFill).not.toHaveBeenCalled();
+    expect(announcePriceChange).not.toHaveBeenCalled();
+
+    // Push live OfferFilled and OfferPriceChanged events
+    appStore.ingestEvents([
+      event('live-fill-1', 'OfferFilled', 500, {
+        offer_id: '99',
+        tonnes: 5,
+        price_xlm: '10000000',
+        price_asset_code: 'XLM',
+      }),
+      event('live-price-1', 'OfferPriceChanged', 501, {
+        project_id: 'p1',
+        offer_id: '100',
+        price_xlm: '12000000',
+        price_asset_code: 'XLM',
+      }),
+    ]);
+    TestBed.flushEffects();
+
+    expect(announceOrderFill).toHaveBeenCalledWith(
+      expect.objectContaining({ offerId: '99', tonnes: 5, price: '10000000', asset: 'XLM' }),
+    );
+    expect(announcePriceChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        offerId: '100',
+        price: '12000000',
+        asset: 'XLM',
+      }),
+    );
+
+    appStore.stopPolling();
   });
 
   it('propagates a failed request into the error signal', async () => {
