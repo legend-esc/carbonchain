@@ -10,6 +10,7 @@ import { ApiService } from '../core/services/api.service';
 import { CreditStore } from '../core/store/credit.store';
 import { ToastService } from '../core/services/toast.service';
 import { normalizeWalletError } from '../core/services/wallet-errors';
+import { PriceDisplayComponent } from '../shared/components/price-display.component';
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -20,7 +21,7 @@ const PLATFORM_FEE_PCT = 0.015; // 1.5% platform fee
 @Component({
   selector: 'app-retire-wizard',
   standalone: true,
-  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule, RouterModule, PriceDisplayComponent],
   template: `
     <div class="wizard" aria-label="Credit retirement wizard">
       <!-- Progress bar -->
@@ -163,20 +164,20 @@ const PLATFORM_FEE_PCT = 0.015; // 1.5% platform fee
               <tbody>
                 <tr>
                   <td>Credit Cost</td>
-                  <td class="fee-val">{{ creditCost() | number: '1.2-2' }} XLM</td>
+                  <td class="fee-val"><app-price-display [stroops]="creditCostStroops()" /></td>
                 </tr>
                 <tr>
                   <td>Platform Fee (1.5%)</td>
-                  <td class="fee-val">{{ platformFee() | number: '1.4-4' }} XLM</td>
+                  <td class="fee-val"><app-price-display [stroops]="platformFeeStroops()" /></td>
                 </tr>
                 <tr>
                   <td>Soroban Gas Fee (est.)</td>
-                  <td class="fee-val">{{ gasFee() | number: '1.5-5' }} XLM</td>
+                  <td class="fee-val"><app-price-display [stroops]="gasFeeStroops()" /></td>
                 </tr>
                 <tr class="fee-total">
                   <td><strong>Total</strong></td>
                   <td class="fee-val">
-                    <strong>{{ totalCost() | number: '1.4-4' }} XLM</strong>
+                    <strong><app-price-display [stroops]="totalCostStroops()" /></strong>
                   </td>
                 </tr>
               </tbody>
@@ -701,6 +702,11 @@ export class RetireWizardComponent implements OnInit {
   readonly platformFee = computed(() => this.creditCost() * PLATFORM_FEE_PCT);
   readonly gasFee = computed(() => this.selectedCredits().length * XLM_PER_OP);
   readonly totalCost = computed(() => this.creditCost() + this.platformFee() + this.gasFee());
+
+  readonly creditCostStroops = computed(() => Math.round(this.creditCost() * 10_000_000));
+  readonly platformFeeStroops = computed(() => Math.round(this.platformFee() * 10_000_000));
+  readonly gasFeeStroops = computed(() => Math.round(this.gasFee() * 10_000_000));
+  readonly totalCostStroops = computed(() => Math.round(this.totalCost() * 10_000_000));
 
   // ── Helpers ───────────────────────────────────────────────────────────────
 

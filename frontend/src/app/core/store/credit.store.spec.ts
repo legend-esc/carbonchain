@@ -411,3 +411,73 @@ describe('CreditStore — computed signals', () => {
     expect(store.creditsByProject().size).toBe(0);
   });
 });
+
+describe('CreditStore — mergeCredits & loadByOwner (#1575)', () => {
+  let store: CreditStore;
+  let getCredit: ReturnType<typeof vi.fn>;
+  let mergeCredits: ReturnType<typeof vi.fn>;
+  let listCreditsByOwner: ReturnType<typeof vi.fn>;
+  let showSuccess: ReturnType<typeof vi.fn>;
+  let showError: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    getCredit = vi.fn();
+    mergeCredits = vi.fn();
+    listCreditsByOwner = vi.fn();
+    showSuccess = vi.fn();
+    showError = vi.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: ApiService,
+          useValue: { getCredit, mergeCredits, listCreditsByOwner },
+        },
+        { provide: ToastService, useValue: { showError, showSuccess } },
+      ],
+    });
+    store = TestBed.inject(CreditStore);
+  });
+
+  it('mergeCredits removes merged inputs and fetches response.mergedCreditId into credits()', async () => {
+    const c1 = { ...ACTIVE_CREDIT, id: 'c1', owner: 'GOWNER', tonnes: '1000000' };
+    const c2 = { ...ACTIVE_CREDIT, id: 'c2', owner: 'GOWNER', tonnes: '2000000' };
+    const merged = { ...ACTIVE_CREDIT, id: 'c-merged', owner: 'GOWNER', tonnes: '3000000' };
+
+    getCredit.mockImplementation((id: string) => {
+      if (id === 'c1') return of(c1);
+      if (id === 'c2') return of(c2);
+      if (id === 'c-merged') return of(merged);
+      return throwError(() => new Error('not found'));
+    });
+    mergeCredits.mockReturnValue(of({ mergedCreditId: 'c-merged' }));
+
+    await store.loadOne('c1');
+    await store.loadOne('c2');
+    expect(store.credits().map((c) => c.id)).toEqual(['c1', 'c2']);
+
+    await store.mergeCredits(['c1', 'c2'], 'token');
+
+    expect(getCredit).toHaveBeenCalledWith('c-merged');
+    expect(store.credits().map((c) => c.id)).toEqual(['c-merged']);
+    expect(showSuccess).toHaveBeenCalledWith('Credits merged successfully');
+  });
+
+  it('loadByOwner bounds concurrent fetches and tolerates individual credit errors', async () => {
+    const ids = Array.from({ length: 15 }, (_, i) => `c-${i}`);
+    listCreditsByOwner.mockReturnValue(of({ data: ids }));
+
+    getCredit.mockImplementation((id: string) => {
+      if (id === 'c-3' || id === 'c-12') {
+        return throwError(() => new Error('404 Not Found'));
+      }
+      return of({ ...ACTIVE_CREDIT, id, owner: 'GOWNER' });
+    });
+
+    await store.loadByOwner('GOWNER');
+
+    expect(store.loadingState()).toBe('loaded');
+    expect(store.credits().length).toBe(13);
+    expect(store.credits().some((c) => c.id === 'c-3')).toBe(false);
+    expect(store.credits().some((c) => c.id === 'c-12')).toBe(false);
+  });
+});

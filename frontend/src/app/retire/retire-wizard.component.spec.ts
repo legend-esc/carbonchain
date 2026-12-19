@@ -8,6 +8,7 @@ import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { ApiService } from '../core/services/api.service';
 import { CreditStore } from '../core/store/credit.store';
 import { ToastService } from '../core/services/toast.service';
+import { CurrencyStateService, CURRENCY_STORAGE_KEY } from '../shared/services/currency-state.service';
 import { CreditMetadata, CreditStatus } from '@shared';
 
 const makeCredit = (overrides: Partial<CreditMetadata> = {}): CreditMetadata => ({
@@ -221,5 +222,26 @@ describe('RetireWizardComponent', () => {
     expect(component.stepAnnouncement()).toContain('Step 1');
     component.goToStep(3);
     expect(component.stepAnnouncement()).toContain('Step 3');
+  });
+
+  it('dynamically reformats fee breakdown when currency changes', () => {
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
+    const currencyState = TestBed.inject(CurrencyStateService);
+    currencyState.setCurrency('XLM');
+
+    component.selectedCredits.set([makeCredit({ tonnes: '2000000' })]);
+    component.beneficiary = 'Acme Corp';
+    component.reasonControl.setValue('Net zero commitment');
+    component.goToStep(3);
+    fixture.detectChanges();
+
+    const feeTable = fixture.nativeElement.querySelector('.fee-table') as HTMLElement;
+    expect(feeTable.textContent).toContain('XLM');
+
+    currencyState.setCurrency('USD');
+    fixture.detectChanges();
+
+    expect(feeTable.textContent).toContain('$');
+    localStorage.removeItem(CURRENCY_STORAGE_KEY);
   });
 });

@@ -5,6 +5,8 @@ import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Offer } from '@shared';
 import { TableSkeletonComponent } from '../shared/components/table-skeleton.component';
+import { PriceDisplayComponent } from '../shared/components/price-display.component';
+import { PricePipe } from '../shared/pipes/price.pipe';
 
 import { ApiService } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
@@ -49,6 +51,8 @@ const FOCUSABLE =
     WatchlistComponent,
     TableSkeletonComponent,
     OrderBookComponent,
+    PriceDisplayComponent,
+    PricePipe,
   ],
   template: `
     <div class="marketplace">
@@ -211,7 +215,7 @@ const FOCUSABLE =
                     <td>{{ projectOf(offer) }}</td>
                     <td>{{ formatTonnes(offer.tonnes_available) }}</td>
                     <td>{{ offer.methodology ?? '—' }}</td>
-                    <td>{{ formatPrice(offer) }}</td>
+                    <td><app-price-display [stroops]="priceStroops(offer)" /></td>
                     <td>
                       <span class="badge badge-asset">{{ offer.price_asset_label ?? 'XLM' }}</span>
                     </td>
@@ -240,7 +244,7 @@ const FOCUSABLE =
                           [disabled]="offer.status !== 'open' || buying() === offer.id"
                           (click)="buy(offer)"
                           [attr.aria-label]="
-                            'Buy credit ' + offer.credit_id + ' for ' + formatPrice(offer)
+                            'Buy credit ' + offer.credit_id + ' for ' + (priceStroops(offer) | price)
                           "
                           [attr.aria-busy]="buying() === offer.id"
                         >
@@ -947,6 +951,10 @@ export class MarketplaceComponent implements OnInit {
 
   formatTonnes(raw: string): string {
     return (Number(raw) / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' t';
+  }
+
+  priceStroops(offer: Offer): string {
+    return offer.price_raw ?? offer.price_amount ?? offer.price_xlm;
   }
 
   formatXlm(stroops: string): string {

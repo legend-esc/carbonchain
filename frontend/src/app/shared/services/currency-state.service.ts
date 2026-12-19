@@ -44,11 +44,27 @@ interface CoinbaseRateResponse {
 /** URL used for live rate lookups — can be overridden in tests. */
 export const COINBASE_RATES_URL = 'https://api.coinbase.com/v2/exchange-rates?currency=XLM';
 
+/** localStorage key used to persist the user's preferred display currency. */
+export const CURRENCY_STORAGE_KEY = 'carbonchain.currency';
+
+function readStoredCurrency(): SupportedCurrency {
+  try {
+    if (typeof localStorage === 'undefined') return 'XLM';
+    const stored = localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (stored && SUPPORTED_CURRENCIES.includes(stored as SupportedCurrency)) {
+      return stored as SupportedCurrency;
+    }
+  } catch {
+    // localStorage unavailable (e.g. SSR or restricted storage)
+  }
+  return 'XLM';
+}
+
 @Injectable({ providedIn: 'root' })
 export class CurrencyStateService {
-  private readonly http = inject(HttpClient);
+  private readonly http = inject(HttpClient, { optional: true });
 
-  private readonly _currency = signal<SupportedCurrency>('XLM');
+  private readonly _currency = signal<SupportedCurrency>(readStoredCurrency());
   private readonly _rates = signal<ExchangeRates>(FALLBACK_RATES);
   private readonly _ratesLoaded = signal(false);
 
@@ -61,9 +77,16 @@ export class CurrencyStateService {
   /** True once the first rate-fetch attempt has completed (success or failure). */
   readonly ratesLoaded = this._ratesLoaded.asReadonly();
 
-  /** Switch the active display currency. */
+  /** Switch the active display currency and persist it to localStorage. */
   setCurrency(currency: SupportedCurrency): void {
     this._currency.set(currency);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(CURRENCY_STORAGE_KEY, currency);
+      }
+    } catch {
+      // Ignore storage write failures
+    }
   }
 
   /**
@@ -71,6 +94,10 @@ export class CurrencyStateService {
    * error.  Call this once from APP_INITIALIZER or the root component.
    */
   async loadRates(): Promise<void> {
+    if (!this.http) {
+      this._ratesLoaded.set(true);
+      return;
+    }
     try {
       const resp = await firstValueFrom(this.http.get<CoinbaseRateResponse>(COINBASE_RATES_URL));
       const r = resp.data.rates;
