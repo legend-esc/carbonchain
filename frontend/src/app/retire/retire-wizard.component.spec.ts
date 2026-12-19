@@ -37,11 +37,15 @@ describe('RetireWizardComponent', () => {
     logout: vi.fn(),
   };
 
+  let networkMismatchSignal = signal(false);
+
   const walletMock = {
     publicKey: signal<string | null>('GPUBKEY').asReadonly(),
     isConnected: signal(true).asReadonly(),
     state: signal('connected' as const).asReadonly(),
-    networkMismatch: signal(false).asReadonly(),
+    get networkMismatch() {
+      return networkMismatchSignal.asReadonly();
+    },
     expectedNetwork: signal('testnet').asReadonly(),
     isFreighterInstalled: true,
     xlmBalance: signal<number | null>(100).asReadonly(),
@@ -74,6 +78,8 @@ describe('RetireWizardComponent', () => {
 
   beforeEach(async () => {
     creditsSignal = signal<CreditMetadata[]>([]);
+    networkMismatchSignal = signal(false);
+    vi.clearAllMocks();
 
     await TestBed.configureTestingModule({
       imports: [RetireWizardComponent],
@@ -221,5 +227,102 @@ describe('RetireWizardComponent', () => {
     expect(component.stepAnnouncement()).toContain('Step 1');
     component.goToStep(3);
     expect(component.stepAnnouncement()).toContain('Step 3');
+  });
+
+  // ── Issue #1563: fractional tonnes, beneficiary, partial batch failures, guards ──
+
+  it('formats fractional tonnes accurately without truncating sub-tonne amounts', () => {
+    expect(component.tonnesDisplay('500000')).toBe('0.5');
+    expect(component.tonnesDisplay('1250000')).toBe('1.25');
+
+    const fractional = makeCredit({ id: 'frac-1', tonnes: '500000' });
+    creditsSignal.set([fractional]);
+    component.selectedCredits.set([fractional]);
+    fixture.detectChanges();
+
+    expect(component.creditCost()).toBeCloseTo(5, 4);
+    expect(fixture.nativeElement.textContent).toContain('0.5 t CO₂e');
+  });
+
+  it('includes beneficiary in the submitted retireCredit payload', async () => {
+    const credit = makeCredit();
+    component.selectedCredits.set([credit]);
+    component.beneficiary = 'Acme Sustainability Inc.';
+    component.reasonControl.setValue('2025 Scope 1 offset');
+    component.goToStep(3);
+
+    await component.submitRetirement();
+
+    expect(apiMock.retireCredit).toHaveBeenCalledWith(
+      {
+        buyerPublicKey: 'GPUBKEY',
+        creditId: credit.id,
+        tonnes: credit.tonnes,
+        reason: '2025 Scope 1 offset',
+        beneficiary: 'Acme Sustainability Inc.',
+      },
+      'jwt-tok',
+    );
+  });
+
+  it('includes beneficiary and surfaces partial batch failure details from batchRetire', async () => {
+    const c1 = makeCredit({ id: 'c1', tonnes: '500000' });
+    const c2 = makeCredit({ id: 'c2', tonnes: '1000000' });
+    apiMock.batchRetire.mockReturnValueOnce(
+      of({
+        succeeded: ['ret-c1'],
+        failed: [{ id: 'c2', reason: 'Insufficient balance' }],
+      }),
+    );
+
+    component.selectedCredits.set([c1, c2]);
+    component.beneficiary = 'Global Green Ltd';
+    component.reasonControl.setValue('Batch offset');
+    component.goToStep(3);
+
+    await component.submitRetirement();
+    fixture.detectChanges();
+
+    expect(apiMock.batchRetire).toHaveBeenCalledWith(
+      {
+        buyerPublicKey: 'GPUBKEY',
+        creditIds: ['c1', 'c2'],
+        tonnes: ['500000', '1000000'],
+        reason: 'Batch offset',
+        beneficiary: 'Global Green Ltd',
+      },
+      'jwt-tok',
+    );
+    expect(component.signingError()).toContain('c2');
+    expect(component.signingError()).toContain('Insufficient balance');
+    expect(toastMock.showError).toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Insufficient balance');
+  });
+
+  it('disables and blocks submission when offline or on a mismatched network', async () => {
+    component.selectedCredits.set([makeCredit()]);
+    component.beneficiary = 'Acme Corp';
+    component.reasonControl.setValue('Net zero');
+    component.goToStep(3);
+
+    networkMismatchSignal.set(true);
+    fixture.detectChanges();
+    const submitBtn = fixture.nativeElement.querySelector(
+      '.step-panel .btn-primary',
+    ) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    await component.submitRetirement();
+    expect(apiMock.retireCredit).not.toHaveBeenCalled();
+    expect(component.signingError()).toContain('Network mismatch');
+
+    networkMismatchSignal.set(false);
+    component.isOnline.set(false);
+    fixture.detectChanges();
+    expect(submitBtn.disabled).toBe(true);
+
+    await component.submitRetirement();
+    expect(apiMock.retireCredit).not.toHaveBeenCalled();
+    expect(component.signingError()).toContain('offline');
   });
 });

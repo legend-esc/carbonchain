@@ -289,7 +289,13 @@ export class ApiService {
 
   /** POST /retirement */
   retireCredit(
-    body: { buyerPublicKey: string; creditId: string; tonnes: string; reason: string },
+    body: {
+      buyerPublicKey: string;
+      creditId: string;
+      tonnes: string;
+      reason: string;
+      beneficiary?: string;
+    },
     token: string,
   ): Observable<{ retirementId: string }> {
     return this.http.post<{ retirementId: string }>(`${this.baseUrl}/retirement`, body, {
@@ -299,7 +305,13 @@ export class ApiService {
 
   /** POST /retirement/batch */
   batchRetire(
-    body: { buyerPublicKey: string; creditIds: string[]; tonnes: string[]; reason: string },
+    body: {
+      buyerPublicKey: string;
+      creditIds: string[];
+      tonnes: string[];
+      reason: string;
+      beneficiary?: string;
+    },
     token: string,
   ): Observable<{ succeeded: string[]; failed: { id: string; reason: string }[] }> {
     return this.http.post<{ succeeded: string[]; failed: { id: string; reason: string }[] }>(
