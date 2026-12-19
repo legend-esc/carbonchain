@@ -19,9 +19,14 @@ output "postgres_endpoint" {
 
 output "redis_endpoint" {
   description = "Private endpoint of the managed Redis instance."
-  value = local.is_aws ? "${aws_elasticache_cluster.redis[0].cache_nodes[0].address}:${aws_elasticache_cluster.redis[0].port}" : (
+  value = local.is_aws ? "${aws_elasticache_replication_group.redis[0].primary_endpoint_address}:6379" : (
     local.is_gcp ? "${google_redis_instance.redis[0].host}:${google_redis_instance.redis[0].port}" : null
   )
+}
+
+output "alb_dns_name" {
+  description = "Public DNS name of the AWS Application Load Balancer (AWS only)."
+  value       = local.is_aws ? aws_lb.api[0].dns_name : null
 }
 
 output "container_service_name" {

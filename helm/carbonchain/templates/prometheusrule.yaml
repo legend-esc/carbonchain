@@ -1,0 +1,107 @@
+{{- if .Values.monitoring.prometheusRule.enabled }}
+{{- $fullname := include "carbonchain.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $fullname }}-alerts
+  labels:
+    {{- include "carbonchain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+    {{- with .Values.monitoring.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $fullname }}.api.rules
+      rules:
+        - alert: CarbonChainHigh5xxErrorRate
+          expr: |
+            (
+              sum(rate(http_requests_total{namespace="{{ $ns }}",status_code=~"5.."}[5m]))
+              /
+              clamp_min(sum(rate(http_requests_total{namespace="{{ $ns }}"}[5m])), 1)
+            ) > {{ .Values.monitoring.prometheusRule.rules.high5xxErrorRateThreshold | default 0.05 }}
+          for: 5m
+          labels:
+            severity: critical
+            service: {{ $fullname }}-api
+          annotations:
+            summary: "High API 5xx error rate detected"
+            description: "CarbonChain API 5xx error rate exceeded {{ .Values.monitoring.prometheusRule.rules.high5xxErrorRateThreshold | default 0.05 }} over the last 5 minutes."
+
+        - alert: CarbonChainHighLatencyP95
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum(rate(http_request_duration_seconds_bucket{namespace="{{ $ns }}"}[5m])) by (le)
+            ) > {{ .Values.monitoring.prometheusRule.rules.highLatencyP95Seconds | default 0.5 }}
+          for: 5m
+          labels:
+            severity: warning
+            service: {{ $fullname }}-api
+          annotations:
+            summary: "High API P95 latency (> 500ms)"
+            description: "CarbonChain API P95 request latency is above {{ .Values.monitoring.prometheusRule.rules.highLatencyP95Seconds | default 0.5 }}s for 5 minutes."
+
+    - name: {{ $fullname }}.infra.rules
+      rules:
+        - alert: CarbonChainDbPoolExhaustion
+          expr: |
+            (
+              sum(pg_stat_activity_count{namespace="{{ $ns }}",state="active"})
+              /
+              clamp_min(sum(pg_settings_max_connections{namespace="{{ $ns }}"}), 1)
+            ) > {{ .Values.monitoring.prometheusRule.rules.dbPoolSaturationThreshold | default 0.85 }}
+          for: 5m
+          labels:
+            severity: critical
+            service: {{ $fullname }}-postgres
+          annotations:
+            summary: "PostgreSQL connection pool near exhaustion"
+            description: "Active PostgreSQL connections exceed {{ .Values.monitoring.prometheusRule.rules.dbPoolSaturationThreshold | default 0.85 }} of max_connections."
+
+        - alert: CarbonChainRedisUnavailable
+          expr: |
+            redis_up{namespace="{{ $ns }}"} == 0
+            or
+            kube_statefulset_status_replicas_ready{namespace="{{ $ns }}",statefulset=~"{{ $fullname }}-redis.*"}
+              < kube_statefulset_replicas{namespace="{{ $ns }}",statefulset=~"{{ $fullname }}-redis.*"}
+          for: 2m
+          labels:
+            severity: critical
+            service: {{ $fullname }}-redis
+          annotations:
+            summary: "Redis or Redis Sentinel replica unavailable"
+            description: "One or more Redis / Sentinel instances in {{ $ns }} are unavailable or not ready."
+
+        - alert: CarbonChainRedisFailoverOrSeqCoordination
+          expr: |
+            changes(redis_sentinel_master_status{namespace="{{ $ns }}"}[5m]) > 0
+            or
+            sum(rate(stellar_tx_bad_seq_total{namespace="{{ $ns }}"}[5m])) > 0.1
+          for: 2m
+          labels:
+            severity: warning
+            service: {{ $fullname }}-redis
+          annotations:
+            summary: "Redis failover or Stellar sequence coordination issue"
+            description: "Redis Sentinel failover occurred or sustained tx_bad_seq retries detected."
+
+    - name: {{ $fullname }}.stellar.rules
+      rules:
+        - alert: CarbonChainSorobanRpcFailures
+          expr: |
+            (
+              sum(rate(soroban_rpc_errors_total{namespace="{{ $ns }}"}[5m]))
+              /
+              clamp_min(sum(rate(stellar_contract_ops_total{namespace="{{ $ns }}"}[5m])), 1)
+            ) > {{ .Values.monitoring.prometheusRule.rules.sorobanRpcErrorRateThreshold | default 0.1 }}
+          for: 5m
+          labels:
+            severity: critical
+            service: {{ $fullname }}-api
+          annotations:
+            summary: "High Soroban RPC failure rate"
+            description: "Soroban RPC error rate exceeded {{ .Values.monitoring.prometheusRule.rules.sorobanRpcErrorRateThreshold | default 0.1 }} over the last 5 minutes."
+{{- end }}
