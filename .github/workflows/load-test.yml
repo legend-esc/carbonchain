@@ -50,7 +50,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
       # ── Node.js + API setup ────────────────────────────────────────────────
+      # Skip local API startup when workflow_dispatch supplies an external base_url.
       - name: Setup Node.js
+        if: ${{ inputs.base_url == '' || inputs.base_url == 'http://localhost:3000' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
@@ -58,17 +60,21 @@ jobs:
           cache-dependency-path: api/package-lock.json
 
       - name: Install API dependencies
+        if: ${{ inputs.base_url == '' || inputs.base_url == 'http://localhost:3000' }}
         run: cd api && npm ci --legacy-peer-deps
 
       - name: Build API
+        if: ${{ inputs.base_url == '' || inputs.base_url == 'http://localhost:3000' }}
         run: cd api && npm run build
 
       - name: Run database migrations
+        if: ${{ inputs.base_url == '' || inputs.base_url == 'http://localhost:3000' }}
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/carbonchain
         run: cd api && npm run migration:run
 
       - name: Start API in background
+        if: ${{ inputs.base_url == '' || inputs.base_url == 'http://localhost:3000' }}
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/carbonchain
           JWT_SECRET: load-test-jwt-secret-not-for-production
@@ -109,13 +115,26 @@ jobs:
       # ── Run load tests ─────────────────────────────────────────────────────
       - name: Run load test — GET /credits (list)
         env:
-          BASE_URL: http://localhost:3000
+          BASE_URL: ${{ inputs.base_url || 'http://localhost:3000' }}
+          DURATION_OVERRIDE: ${{ inputs.duration_override }}
         run: |
           k6 run \
             --out json=scripts/load-test/results/list-credits.json \
             --summary-export scripts/load-test/results/list-credits-summary.json \
             scripts/load-test/list-credits.js
         continue-on-error: true  # capture results even on threshold breach
+
+      - name: Run load test — Marketplace stress
+        env:
+          BASE_URL: ${{ inputs.base_url || 'http://localhost:3000' }}
+          DURATION_OVERRIDE: ${{ inputs.duration_override }}
+          JWT_TOKEN: ${{ secrets.LOAD_TEST_JWT_TOKEN }}
+        run: |
+          k6 run \
+            --out json=scripts/load-test/results/marketplace-stress.json \
+            --summary-export scripts/load-test/results/marketplace-stress-summary.json \
+            scripts/load-test/k6-marketplace-stress.js
+        continue-on-error: true
 
       # The write endpoints (issue/retire) need a valid JWT and, for retire, a
       # set of pre-seeded credit IDs against a configured Stellar registry.
@@ -126,7 +145,8 @@ jobs:
       - name: Run load test — POST /credits/issue
         if: ${{ secrets.LOAD_TEST_JWT_TOKEN != '' }}
         env:
-          BASE_URL: http://localhost:3000
+          BASE_URL: ${{ inputs.base_url || 'http://localhost:3000' }}
+          DURATION_OVERRIDE: ${{ inputs.duration_override }}
           JWT_TOKEN: ${{ secrets.LOAD_TEST_JWT_TOKEN }}
         run: |
           k6 run \
@@ -138,7 +158,8 @@ jobs:
       - name: Run load test — POST /credits/:id/retire
         if: ${{ secrets.LOAD_TEST_JWT_TOKEN != '' && secrets.LOAD_TEST_CREDIT_IDS != '' }}
         env:
-          BASE_URL: http://localhost:3000
+          BASE_URL: ${{ inputs.base_url || 'http://localhost:3000' }}
+          DURATION_OVERRIDE: ${{ inputs.duration_override }}
           JWT_TOKEN: ${{ secrets.LOAD_TEST_JWT_TOKEN }}
           CREDIT_IDS: ${{ secrets.LOAD_TEST_CREDIT_IDS }}
         run: |
@@ -201,9 +222,17 @@ jobs:
           </body>
           </html>
           EOF
-          # Substitute env vars in the HTML
-          sed -i "s/\${GITHUB_RUN_ID:-local}/${GITHUB_RUN_ID:-local}/g" scripts/load-test/results/report.html
-          sed -i "s/\${GITHUB_REF_NAME:-local}/${GITHUB_REF_NAME:-local}/g" scripts/load-test/results/report.html
+          # Substitute env vars in the HTML safely (branch names may contain '/')
+          python3 -c "
+          import os
+          p = 'scripts/load-test/results/report.html'
+          with open(p, 'r', encoding='utf-8') as f:
+              html = f.read()
+          html = html.replace('\${GITHUB_RUN_ID:-local}', os.environ.get('GITHUB_RUN_ID') or 'local')
+          html = html.replace('\${GITHUB_REF_NAME:-local}', os.environ.get('GITHUB_REF_NAME') or 'local')
+          with open(p, 'w', encoding='utf-8') as f:
+              f.write(html)
+          "
 
       # ── Upload artifacts ───────────────────────────────────────────────────
       - name: Upload load test results

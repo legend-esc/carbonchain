@@ -372,7 +372,7 @@ jobs:
           ADMIN_SECRET_KEY: ${{ secrets.TESTNET_ADMIN_SECRET_KEY }}
         run: |
           chmod +x scripts/deploy-testnet.sh scripts/smoke-test.sh
-          ./scripts/deploy-testnet.sh
+          ./scripts/deploy-testnet.sh --skip-smoke-tests
       # #496 — inject deployed contract IDs into the environment so downstream
       # steps (smoke tests, future API integration) can read them without
       # manual copy-paste from the JSON artifact.
