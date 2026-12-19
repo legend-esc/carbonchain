@@ -27,14 +27,47 @@ import { scValToNative, nativeToScVal } from '@stellar/stellar-sdk';
 import { CreditEntity } from '../credits/credit.entity';
 import { StellarService } from '../stellar/stellar.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
+import { CacheService } from '../common/cache.service';
 import client from 'prom-client';
 import { getOrCreateMetric } from '../common/prometheus.util';
 import { CreditStatus } from '../../../shared';
+
+export const RECONCILIATION_LOCK_KEY = 'reconciliation:nightly:lock';
+export const RECONCILIATION_LOCK_TTL_SECONDS = 3600;
+const RECONCILIATION_RPC_CONCURRENCY = 5;
+const OFFER_PAGE_SIZE = 500;
+
+export interface ChainCreditState {
+  status: string;
+  owner?: string;
+  tonnes?: string;
+}
+
+export interface DiscrepancyRecord {
+  id: number;
+  entity_type: string;
+  entity_id: string;
+  db_status: string;
+  chain_status: string;
+  corrected: boolean;
+  detected_at: Date;
+  corrected_at: Date | null;
+}
+
+export interface ReconciliationSummary {
+  skipped: boolean;
+  driftCount: number;
+  correctedCount: number;
+}
 
 export interface DriftRecord {
   creditId: string;
   dbStatus: string;
   chainStatus: string;
+  dbOwner?: string;
+  chainOwner?: string;
+  dbTonnes?: string;
+  chainTonnes?: string;
   correctedAt: Date;
 }
 
@@ -63,6 +96,7 @@ export class ReconciliationService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     @Optional() private readonly webhooksService?: WebhooksService,
+    @Optional() private readonly cacheService?: CacheService,
   ) {
     this.contractId =
       this.configService.get<string>('CREDIT_REGISTRY_CONTRACT_ID') ?? '';
@@ -114,7 +148,36 @@ export class ReconciliationService {
    * When any drift is detected a webhook alert is fired.
    */
   @Cron(CronExpression.EVERY_DAY_AT_2AM)
-  async runNightlyReconciliation(): Promise<void> {
+  async runNightlyReconciliation(): Promise<ReconciliationSummary> {
+    let lockAcquired = false;
+    if (this.cacheService) {
+      try {
+        lockAcquired = await this.cacheService.setIfAbsent(
+          RECONCILIATION_LOCK_KEY,
+          { pid: process.pid, startedAt: new Date().toISOString() },
+          RECONCILIATION_LOCK_TTL_SECONDS,
+        );
+        if (!lockAcquired) {
+          this.logger.log(
+            'Nightly reconciliation lock already held by another replica — skipping',
+          );
+          return { skipped: true, driftCount: 0, correctedCount: 0 };
+        }
+      } catch (err) {
+        const msg = (err as Error).message ?? '';
+        if (msg.includes('Redis is unavailable')) {
+          this.logger.warn(
+            'Redis unavailable for reconciliation lock — proceeding without distributed lock',
+          );
+        } else {
+          this.logger.error(
+            `Failed to acquire reconciliation lock: ${msg}`,
+          );
+          return { skipped: true, driftCount: 0, correctedCount: 0 };
+        }
+      }
+    }
+
     this.logger.log('Starting nightly credit reconciliation');
     let driftCount = 0;
     let correctedCount = 0;
@@ -154,7 +217,19 @@ export class ReconciliationService {
       }
     } catch (err) {
       this.logger.error(`Reconciliation run failed: ${(err as Error).message}`);
+    } finally {
+      if (lockAcquired && this.cacheService) {
+        try {
+          await this.cacheService.del(RECONCILIATION_LOCK_KEY);
+        } catch (unlockErr) {
+          this.logger.warn(
+            `Failed to release reconciliation lock: ${(unlockErr as Error).message}`,
+          );
+        }
+      }
     }
+
+    return { skipped: false, driftCount, correctedCount };
   }
 
   // ── Phase 1: credit reconciliation ────────────────────────────────────────
@@ -177,42 +252,99 @@ export class ReconciliationService {
 
       if (batch.length === 0) break;
 
-      for (const credit of batch) {
-        try {
-          const chainStatus = await this.fetchChainStatus(credit.id);
-          if (chainStatus === null) continue;
+      await this.mapWithConcurrency(
+        batch,
+        RECONCILIATION_RPC_CONCURRENCY,
+        async (credit) => {
+          try {
+            const chain = await this.fetchChainCredit(credit.id);
+            if (chain === null) return;
 
-          if (chainStatus !== String(credit.status)) {
+            const statusDrifted = chain.status !== String(credit.status);
+            const ownerDrifted =
+              chain.owner !== undefined && chain.owner !== credit.owner;
+            const tonnesDrifted =
+              chain.tonnes !== undefined &&
+              chain.tonnes !== String(credit.tonnes);
+
+            if (!statusDrifted && !ownerDrifted && !tonnesDrifted) return;
+
             detected++;
-            this.driftDetectedCounter.labels(chainStatus).inc();
-            this.logger.warn(
-              `Drift detected — credit ${credit.id}: DB="${credit.status}" chain="${chainStatus}"`,
-            );
+            this.driftDetectedCounter.labels(chain.status).inc();
 
-            await this.logDiscrepancy({
-              entityType: 'credit',
-              entityId: credit.id,
-              dbStatus: String(credit.status),
-              chainStatus,
-              corrected: true,
-            });
+            if (statusDrifted) {
+              this.logger.warn(
+                `Status drift detected — credit ${credit.id}: DB="${credit.status}" chain="${chain.status}"`,
+              );
+              await this.logDiscrepancy({
+                entityType: 'credit',
+                entityId: credit.id,
+                dbStatus: String(credit.status),
+                chainStatus: chain.status,
+                corrected: true,
+              });
+            }
 
-            await this.correctDrift(credit, chainStatus as CreditStatus);
+            if (ownerDrifted) {
+              this.logger.warn(
+                `Owner drift detected — credit ${credit.id}: DB="${credit.owner}" chain="${chain.owner}"`,
+              );
+              await this.logDiscrepancy({
+                entityType: 'credit',
+                entityId: credit.id,
+                dbStatus: credit.owner,
+                chainStatus: chain.owner!,
+                corrected: true,
+              });
+            }
+
+            if (tonnesDrifted) {
+              this.logger.warn(
+                `Tonnes drift detected — credit ${credit.id}: DB="${credit.tonnes}" chain="${chain.tonnes}"`,
+              );
+              await this.logDiscrepancy({
+                entityType: 'credit',
+                entityId: credit.id,
+                dbStatus: `tonnes:${credit.tonnes}`,
+                chainStatus: `tonnes:${chain.tonnes}`,
+                corrected: true,
+              });
+            }
+
+            await this.correctDrift(credit, chain);
             corrected++;
-            this.driftCorrectedCounter.labels(chainStatus).inc();
+            this.driftCorrectedCounter.labels(chain.status).inc();
+          } catch (err) {
+            this.logger.error(
+              `Failed to reconcile credit ${credit.id}: ${(err as Error).message}`,
+            );
           }
-        } catch (err) {
-          this.logger.error(
-            `Failed to reconcile credit ${credit.id}: ${(err as Error).message}`,
-          );
-        }
-      }
+        },
+      );
 
       page++;
       if (batch.length < pageSize) break;
     }
 
     return { detected, corrected };
+  }
+
+  private async mapWithConcurrency<T>(
+    items: T[],
+    concurrency: number,
+    worker: (item: T) => Promise<void>,
+  ): Promise<void> {
+    let index = 0;
+    const workers = Array.from(
+      { length: Math.min(concurrency, items.length) },
+      async () => {
+        while (index < items.length) {
+          const current = items[index++];
+          await worker(current);
+        }
+      },
+    );
+    await Promise.all(workers);
   }
 
   // ── Phase 2: offer reconciliation ─────────────────────────────────────────
@@ -237,44 +369,52 @@ export class ReconciliationService {
     }
 
     let detected = 0;
+    let offset = 0;
     try {
-      const args = [
-        nativeToScVal(true, { type: 'bool' }),
-        nativeToScVal(0, { type: 'u64' }),
-        nativeToScVal(500, { type: 'u64' }),
-      ];
-      const retval = await this.stellarService.readContract(
-        this.marketplaceContractId,
-        'get_active_offers',
-        args,
-      );
-      if (!retval) return { detected: 0 };
+      while (true) {
+        const args = [
+          nativeToScVal(true, { type: 'bool' }),
+          nativeToScVal(offset, { type: 'u64' }),
+          nativeToScVal(OFFER_PAGE_SIZE, { type: 'u64' }),
+        ];
+        const retval = await this.stellarService.readContract(
+          this.marketplaceContractId,
+          'get_active_offers',
+          args,
+        );
+        if (!retval) break;
 
-      const offers = (
-        Array.isArray(retval) ? retval : scValToNative(retval)
-      ) as Array<{
-        id: bigint;
-        active: boolean;
-        [key: string]: unknown;
-      }>;
+        const offers = (
+          Array.isArray(retval) ? retval : scValToNative(retval)
+        ) as Array<{
+          id: bigint;
+          active: boolean;
+          [key: string]: unknown;
+        }>;
 
-      for (const offer of offers) {
-        // An offer returned by get_active_offers should always be active.
-        // If `active === false` it means the contract state is drifted.
-        if (offer.active === false) {
-          detected++;
-          const offerId = String(offer.id);
-          this.logger.warn(
-            `Offer drift detected — offer ${offerId}: returned by get_active_offers but active=false`,
-          );
-          await this.logDiscrepancy({
-            entityType: 'offer',
-            entityId: offerId,
-            dbStatus: 'active',
-            chainStatus: 'closed',
-            corrected: false,
-          });
+        if (offers.length === 0) break;
+
+        for (const offer of offers) {
+          // An offer returned by get_active_offers should always be active.
+          // If `active === false` it means the contract state is drifted.
+          if (offer.active === false) {
+            detected++;
+            const offerId = String(offer.id);
+            this.logger.warn(
+              `Offer drift detected — offer ${offerId}: returned by get_active_offers but active=false`,
+            );
+            await this.logDiscrepancy({
+              entityType: 'offer',
+              entityId: offerId,
+              dbStatus: 'active',
+              chainStatus: 'closed',
+              corrected: false,
+            });
+          }
         }
+
+        if (offers.length < OFFER_PAGE_SIZE) break;
+        offset += offers.length;
       }
     } catch (err) {
       this.logger.error(
@@ -288,10 +428,10 @@ export class ReconciliationService {
   // ── Shared helpers ─────────────────────────────────────────────────────────
 
   /**
-   * Fetches the credit status from the on-chain registry contract.
+   * Fetches the credit status, owner, and tonnes from the on-chain registry contract.
    * Returns null if the contract call fails (caller skips this credit).
    */
-  async fetchChainStatus(creditId: string): Promise<string | null> {
+  async fetchChainCredit(creditId: string): Promise<ChainCreditState | null> {
     try {
       const creditIdBytes = Buffer.from(creditId.replace(/-/g, ''), 'hex');
       const args = [nativeToScVal(creditIdBytes, { type: 'bytes' })];
@@ -302,12 +442,32 @@ export class ReconciliationService {
       );
       if (!retval) return null;
       const native = scValToNative(retval) as Record<string, unknown>;
-      const raw = native['status'];
-      if (typeof raw === 'string') return raw.toLowerCase();
-      return null;
+      const rawStatus = native['status'];
+      if (typeof rawStatus !== 'string') return null;
+
+      return {
+        status: rawStatus.toLowerCase(),
+        owner:
+          native['owner'] !== undefined && native['owner'] !== null
+            ? String(native['owner'])
+            : undefined,
+        tonnes:
+          native['tonnes'] !== undefined && native['tonnes'] !== null
+            ? String(native['tonnes'])
+            : undefined,
+      };
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Fetches the credit status from the on-chain registry contract.
+   * Returns null if the contract call fails (caller skips this credit).
+   */
+  async fetchChainStatus(creditId: string): Promise<string | null> {
+    const chain = await this.fetchChainCredit(creditId);
+    return chain ? chain.status : null;
   }
 
   /**
@@ -347,15 +507,59 @@ export class ReconciliationService {
    */
   private async correctDrift(
     credit: CreditEntity,
-    chainStatus: CreditStatus,
+    chain: ChainCreditState,
   ): Promise<void> {
-    const previous = credit.status;
-    credit.status = chainStatus;
+    const previousStatus = credit.status;
+    credit.status = chain.status as CreditStatus;
+    if (chain.owner !== undefined) {
+      credit.owner = chain.owner;
+    }
+    if (chain.tonnes !== undefined) {
+      credit.tonnes = chain.tonnes;
+    }
     await this.creditRepo.save(credit);
     this.logger.log(
-      `Auto-corrected credit ${credit.id}: ${previous} → ${chainStatus} ` +
+      `Auto-corrected credit ${credit.id}: status=${previousStatus}→${chain.status} ` +
         `(reconciliation at ${new Date().toISOString()})`,
     );
+  }
+
+  /**
+   * Lists persisted reconciliation discrepancies for admin inspection.
+   */
+  async getDiscrepancies(opts?: {
+    entityType?: 'credit' | 'offer';
+    limit?: number;
+    offset?: number;
+  }): Promise<{ rows: DiscrepancyRecord[]; total: number }> {
+    const limit = Math.min(Math.max(opts?.limit ?? 50, 1), 200);
+    const offset = Math.max(opts?.offset ?? 0, 0);
+    const params: unknown[] = [];
+    let whereClause = '';
+
+    if (opts?.entityType) {
+      params.push(opts.entityType);
+      whereClause = `WHERE entity_type = $${params.length}`;
+    }
+
+    const countRows = (await this.dataSource.query(
+      `SELECT COUNT(*)::int AS total FROM reconciliation_discrepancies ${whereClause}`,
+      params,
+    )) as Array<{ total: number }>;
+
+    const rows = (await this.dataSource.query(
+      `SELECT id, entity_type, entity_id, db_status, chain_status, corrected, detected_at, corrected_at
+       FROM reconciliation_discrepancies
+       ${whereClause}
+       ORDER BY detected_at DESC
+       LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset],
+    )) as DiscrepancyRecord[];
+
+    return {
+      rows,
+      total: countRows[0]?.total ?? 0,
+    };
   }
 
   /**
@@ -368,23 +572,55 @@ export class ReconciliationService {
       const credit = await this.creditRepo.findOne({ where: { id } });
       if (!credit) continue;
 
-      const chainStatus = await this.fetchChainStatus(id);
-      if (chainStatus === null) continue;
+      const chain = await this.fetchChainCredit(id);
+      if (chain === null) continue;
 
-      if (chainStatus !== String(credit.status)) {
+      const statusDrifted = chain.status !== String(credit.status);
+      const ownerDrifted =
+        chain.owner !== undefined && chain.owner !== credit.owner;
+      const tonnesDrifted =
+        chain.tonnes !== undefined && chain.tonnes !== String(credit.tonnes);
+
+      if (statusDrifted || ownerDrifted || tonnesDrifted) {
         const dbStatus = credit.status;
-        await this.logDiscrepancy({
-          entityType: 'credit',
-          entityId: id,
-          dbStatus,
-          chainStatus,
-          corrected: true,
-        });
-        await this.correctDrift(credit, chainStatus as CreditStatus);
+        const dbOwner = credit.owner;
+        const dbTonnes = String(credit.tonnes);
+
+        if (statusDrifted) {
+          await this.logDiscrepancy({
+            entityType: 'credit',
+            entityId: id,
+            dbStatus,
+            chainStatus: chain.status,
+            corrected: true,
+          });
+        }
+        if (ownerDrifted) {
+          await this.logDiscrepancy({
+            entityType: 'credit',
+            entityId: id,
+            dbStatus: dbOwner,
+            chainStatus: chain.owner!,
+            corrected: true,
+          });
+        }
+        if (tonnesDrifted) {
+          await this.logDiscrepancy({
+            entityType: 'credit',
+            entityId: id,
+            dbStatus: `tonnes:${dbTonnes}`,
+            chainStatus: `tonnes:${chain.tonnes}`,
+            corrected: true,
+          });
+        }
+
+        await this.correctDrift(credit, chain);
         drifts.push({
           creditId: id,
           dbStatus,
-          chainStatus,
+          chainStatus: chain.status,
+          ...(ownerDrifted ? { dbOwner, chainOwner: chain.owner } : {}),
+          ...(tonnesDrifted ? { dbTonnes, chainTonnes: chain.tonnes } : {}),
           correctedAt: new Date(),
         });
       }

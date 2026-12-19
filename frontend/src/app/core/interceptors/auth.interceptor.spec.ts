@@ -82,7 +82,9 @@ describe('authInterceptor (Issue #507)', () => {
     });
     expect(mockAuth.clearSession).toHaveBeenCalled();
     expect(mockToast.show).toHaveBeenCalledWith('Session expired, please reconnect', 'error');
-    expect(mockRouter.navigate).toHaveBeenCalledWith(['/']);
+    expect(mockRouter.navigate).toHaveBeenCalledWith(['/connect-wallet'], {
+      queryParams: { returnUrl: '/dashboard' },
+    });
   });
 
   it('does not clear session on non-401 errors', () => {

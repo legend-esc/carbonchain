@@ -1,6 +1,6 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
-import { StellarWalletService } from './stellar-wallet.service';
+import { StellarWalletService, WalletProvider } from './stellar-wallet.service';
 import { ApiService } from './api.service';
 
 export type AuthState = 'unauthenticated' | 'authenticating' | 'authenticated' | 'error';
@@ -39,19 +39,21 @@ export class AuthService {
 
   /**
    * Full SEP-10 handshake:
-   * 1. Connect Freighter and obtain the wallet public key.
+   * 1. Connect the selected wallet provider (defaulting to Freighter) and obtain the public key.
    * 2. Request a challenge transaction from POST /auth/challenge.
-   * 3. Present the challenge XDR to Freighter for signing.
+   * 3. Present the challenge XDR to the active wallet for signing.
    * 4. Exchange the signed envelope for a JWT via POST /auth/verify.
    * 5. Persist the JWT in sessionStorage (not localStorage).
    */
-  async connect(): Promise<void> {
+  async connect(provider?: WalletProvider): Promise<void> {
     this._authState.set('authenticating');
     this._authError.set(null);
 
     try {
       // Step 1 — connect wallet and retrieve public key
-      const publicKey = await this.wallet.connect();
+      const publicKey = provider
+        ? await this.wallet.connectWithProvider(provider)
+        : await this.wallet.connect();
 
       // Step 2 — request SEP-10 challenge
       const { transaction, network_passphrase } = await firstValueFrom(
@@ -80,8 +82,8 @@ export class AuthService {
    * Alias for connect() — kept for backward compatibility with existing templates
    * that call `auth.login()`.
    */
-  async login(): Promise<void> {
-    return this.connect();
+  async login(provider?: WalletProvider): Promise<void> {
+    return this.connect(provider);
   }
 
   /** Clears session storage, resets all auth state, and disconnects the wallet. */
