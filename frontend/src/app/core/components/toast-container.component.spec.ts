@@ -9,9 +9,11 @@
  *  - warning type
  *  - accessible role attributes
  */
-import { TestBed, ComponentFixture, fakeAsync, tick } from '@angular/core/testing';
+import { signal } from '@angular/core';
+import { TestBed, ComponentFixture } from '@angular/core/testing';
 import { ToastContainerComponent } from './toast-container.component';
-import { ToastService, STELLAR_EXPERT_TX_BASE } from '../services/toast.service';
+import { ToastService } from '../services/toast.service';
+import { StellarWalletService, WalletNetwork } from '../services/stellar-wallet.service';
 
 describe('ToastService (enhanced)', () => {
   let service: ToastService;
@@ -85,12 +87,29 @@ describe('ToastService (enhanced)', () => {
 describe('ToastContainerComponent', () => {
   let fixture: ComponentFixture<ToastContainerComponent>;
   let service: ToastService;
+  let activeNetwork: ReturnType<typeof signal<WalletNetwork | null>>;
+  let getExplorerTxUrlSpy: ReturnType<typeof vi.fn>;
 
   const render = () => fixture.detectChanges();
 
   beforeEach(async () => {
+    activeNetwork = signal<WalletNetwork | null>('testnet');
+    getExplorerTxUrlSpy = vi.fn((txHash: string) => {
+      const net = activeNetwork() === 'mainnet' ? 'public' : 'testnet';
+      return `https://stellar.expert/explorer/${net}/tx/${encodeURIComponent(txHash)}`;
+    });
+
     await TestBed.configureTestingModule({
       imports: [ToastContainerComponent],
+      providers: [
+        {
+          provide: StellarWalletService,
+          useValue: {
+            network: activeNetwork.asReadonly(),
+            getExplorerTxUrl: getExplorerTxUrlSpy,
+          },
+        },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ToastContainerComponent);
@@ -134,13 +153,24 @@ describe('ToastContainerComponent', () => {
     expect(toast.getAttribute('role')).toBe('status');
   });
 
-  it('renders a StellarExpert link when txHash is present', () => {
+  it('renders a testnet StellarExpert link when wallet is on Testnet', () => {
+    activeNetwork.set('testnet');
     service.showTx('Retired', 'hash001');
     render();
     const link: HTMLAnchorElement = fixture.nativeElement.querySelector('a.toast__action-link');
     expect(link).not.toBeNull();
-    expect(link.href).toContain(STELLAR_EXPERT_TX_BASE);
-    expect(link.href).toContain('hash001');
+    expect(getExplorerTxUrlSpy).toHaveBeenCalledWith('hash001');
+    expect(link.href).toBe('https://stellar.expert/explorer/testnet/tx/hash001');
+  });
+
+  it('renders a public StellarExpert link when wallet is on Mainnet', () => {
+    activeNetwork.set('mainnet');
+    service.showTx('Retired on mainnet', 'hash002');
+    render();
+    const link: HTMLAnchorElement = fixture.nativeElement.querySelector('a.toast__action-link');
+    expect(link).not.toBeNull();
+    expect(getExplorerTxUrlSpy).toHaveBeenCalledWith('hash002');
+    expect(link.href).toBe('https://stellar.expert/explorer/public/tx/hash002');
   });
 
   it('renders an action link when action.href is provided', () => {

@@ -3,10 +3,17 @@ import { signal } from '@angular/core';
 import { NetworkIndicatorComponent } from './network-indicator.component';
 import { StellarWalletService } from '../services/stellar-wallet.service';
 
-function createWalletStub(network: 'testnet' | 'mainnet' | null, mismatch: boolean) {
+function createWalletStub(
+  network: 'testnet' | 'mainnet' | null,
+  mismatch: boolean,
+  expectedNetwork: 'testnet' | 'mainnet' = 'testnet',
+  isConnected = network !== null,
+) {
   return {
     network: signal(network),
     networkMismatch: signal(mismatch),
+    expectedNetwork: signal(expectedNetwork).asReadonly(),
+    isConnected: signal(isConnected),
     checkNetworkMatch: vi.fn().mockResolvedValue(true),
   } as unknown as StellarWalletService;
 }
@@ -53,11 +60,58 @@ describe('NetworkIndicatorComponent', () => {
     expect(el.querySelector('.network-modal-backdrop')).toBeNull();
   });
 
-  it('shows a warning modal telling the user which network to switch to', async () => {
-    await setup(createWalletStub('testnet', true));
+  it('shows distinct current and expected network labels during a mismatch', async () => {
+    await setup(createWalletStub('mainnet', true, 'testnet'));
     const el: HTMLElement = fixture.nativeElement;
     const modal = el.querySelector('.network-modal-backdrop');
     expect(modal).not.toBeNull();
-    expect(modal!.textContent).toContain('Please switch to Testnet in Freighter');
+    const text = modal!.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    expect(text).toContain('Your wallet is on Mainnet but the app expects Testnet.');
+    expect(text).toContain('Please switch to Testnet in Freighter.');
+  });
+
+  it('shows expected Mainnet when wallet is on Testnet during a mismatch', async () => {
+    await setup(createWalletStub('testnet', true, 'mainnet'));
+    const el: HTMLElement = fixture.nativeElement;
+    const modal = el.querySelector('.network-modal-backdrop');
+    expect(modal).not.toBeNull();
+    const text = modal!.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    expect(text).toContain('Your wallet is on Testnet but the app expects Mainnet.');
+    expect(text).toContain('Please switch to Mainnet in Freighter.');
+  });
+
+  it('debounces focus and visibilitychange re-checks when connected', async () => {
+    vi.useFakeTimers();
+    try {
+      const stub = createWalletStub('testnet', false, 'testnet', true);
+      await setup(stub);
+
+      window.dispatchEvent(new Event('focus'));
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(stub.checkNetworkMatch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(stub.checkNetworkMatch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not re-check on focus when wallet is disconnected', async () => {
+    vi.useFakeTimers();
+    try {
+      const stub = createWalletStub(null, false, 'testnet', false);
+      await setup(stub);
+
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(stub.checkNetworkMatch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

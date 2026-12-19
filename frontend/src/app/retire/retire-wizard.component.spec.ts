@@ -38,11 +38,15 @@ describe('RetireWizardComponent', () => {
     logout: vi.fn(),
   };
 
+  let networkMismatchSignal = signal(false);
+
   const walletMock = {
     publicKey: signal<string | null>('GPUBKEY').asReadonly(),
     isConnected: signal(true).asReadonly(),
     state: signal('connected' as const).asReadonly(),
-    networkMismatch: signal(false).asReadonly(),
+    get networkMismatch() {
+      return networkMismatchSignal.asReadonly();
+    },
     expectedNetwork: signal('testnet').asReadonly(),
     isFreighterInstalled: true,
     xlmBalance: signal<number | null>(100).asReadonly(),
@@ -75,6 +79,8 @@ describe('RetireWizardComponent', () => {
 
   beforeEach(async () => {
     creditsSignal = signal<CreditMetadata[]>([]);
+    networkMismatchSignal = signal(false);
+    vi.clearAllMocks();
 
     await TestBed.configureTestingModule({
       imports: [RetireWizardComponent],

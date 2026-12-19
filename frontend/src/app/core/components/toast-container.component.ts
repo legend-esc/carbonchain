@@ -14,7 +14,8 @@
  */
 import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { ToastService, STELLAR_EXPERT_TX_BASE, Toast } from '../services/toast.service';
+import { ToastService, Toast } from '../services/toast.service';
+import { StellarWalletService } from '../services/stellar-wallet.service';
 
 @Component({
   selector: 'app-toast-container',
@@ -193,8 +194,9 @@ import { ToastService, STELLAR_EXPERT_TX_BASE, Toast } from '../services/toast.s
 })
 export class ToastContainerComponent {
   protected readonly toastService = inject(ToastService);
+  private readonly wallet = inject(StellarWalletService);
 
   explorerUrl(toast: Toast): string {
-    return `${STELLAR_EXPERT_TX_BASE}${toast.txHash}`;
+    return toast.txHash ? this.wallet.getExplorerTxUrl(toast.txHash) : '';
   }
 }

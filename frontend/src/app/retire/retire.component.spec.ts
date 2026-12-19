@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
-import { Router } from '@angular/router';
+import { Router, ActivatedRoute, convertToParamMap } from '@angular/router';
 import { RetireComponent, multipleOf100kValidator } from './retire.component';
 import { AuthService } from '../core/services/auth.service';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
@@ -287,6 +287,65 @@ describe('RetireComponent', () => {
     expect(el.querySelector('[aria-live="polite"]')).toBeTruthy();
     expect(el.querySelector('[role="status"]')).toBeTruthy();
     expect(el.querySelector('table caption')).toBeTruthy();
+  });
+
+  // ── Issue #1562: full 3-step workflow, query-param prefill, draft restore ──
+
+  it('advances from step 1 to step 2 when a credit is selected, and renders reason input', () => {
+    creditsSignal.set([credit]);
+    const fixture = TestBed.createComponent(RetireComponent);
+    const comp = fixture.componentInstance;
+    fixture.detectChanges();
+
+    comp.toggleCredit(credit);
+    comp.nextStep(2);
+    fixture.detectChanges();
+
+    expect(comp.currentStep()).toBe(2);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('#retire-reason')).toBeTruthy();
+  });
+
+  it('prefills selected credit and tonnes from ?creditId= and ?tonnes= query params', async () => {
+    const secondCredit: CreditMetadata = { ...credit, id: 'credit-2', tonnes: '500000' };
+    creditsSignal.set([credit, secondCredit]);
+
+    TestBed.overrideProvider(ActivatedRoute, {
+      useValue: {
+        snapshot: {
+          queryParamMap: convertToParamMap({ creditId: 'credit-2', tonnes: '0.5' }),
+        },
+      },
+    });
+
+    const fixture = TestBed.createComponent(RetireComponent);
+    const comp = fixture.componentInstance;
+    await comp.ngOnInit();
+
+    expect(comp.selectedCredits().map((c) => c.id)).toEqual(['credit-2']);
+    expect(comp.tonnesControl.value).toBe(500_000);
+  });
+
+  it('restores a saved draft in ngOnInit()', async () => {
+    localStorage.clear();
+    creditsSignal.set([credit]);
+    const fixture = TestBed.createComponent(RetireComponent);
+    const comp = fixture.componentInstance;
+
+    comp.draftStore.save({
+      step: 2,
+      credits: [credit],
+      tonnes: credit.tonnes,
+      reason: 'Saved draft reason',
+    });
+
+    await comp.ngOnInit();
+
+    expect(comp.draftRestored()).toBe(true);
+    expect(comp.currentStep()).toBe(2);
+    expect(comp.reasonControl.value).toBe('Saved draft reason');
+    expect(comp.selectedCredits().map((c) => c.id)).toEqual([credit.id]);
+    localStorage.clear();
   });
 });
 
