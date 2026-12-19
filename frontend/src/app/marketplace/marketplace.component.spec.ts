@@ -186,8 +186,7 @@ describe('MarketplaceComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    component.filters.methodology = 'REDD+';
-    component.applyFilters();
+    component.onSelectFilterChange('methodology', 'REDD+');
     fixture.detectChanges();
     await fixture.whenStable();
 
@@ -202,21 +201,25 @@ describe('MarketplaceComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    component.filters.methodology = 'REDD+';
-    component.applyFilters();
+    component.onSelectFilterChange('methodology', 'REDD+');
     fixture.detectChanges();
     await fixture.whenStable();
     expect(component.visibleOffers().length).toBe(1);
 
-    component.resetFilters();
+    const resetBtn = fixture.nativeElement.querySelector('.filter-reset') as HTMLButtonElement;
+    expect(resetBtn.disabled).toBe(false);
+    resetBtn.click();
     fixture.detectChanges();
     await fixture.whenStable();
+    fixture.detectChanges();
+
     expect(component.visibleOffers().length).toBe(3);
+    expect(component.hasActiveFilters()).toBe(false);
+    expect(resetBtn.disabled).toBe(true);
   });
 
   it('hasActiveFilters returns true when filters are set', () => {
-    component.filters.methodology = 'VCS';
-    component.applyFilters();
+    component.filters.update((f) => ({ ...f, methodology: 'VCS' }));
     expect(component.hasActiveFilters()).toBe(true);
   });
 
