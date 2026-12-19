@@ -4,6 +4,7 @@ import { CreditsService } from './credits.service';
 import { CreditEntity } from './credit.entity';
 import { CreditStatus } from '../../../shared';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { nativeToScVal } from '@stellar/stellar-sdk';
 
 // Minimal ConfigService mock for CacheService and CreditsService
 const mockConfig: any = { get: () => undefined };
@@ -293,6 +294,76 @@ describe('CreditsService.getCreditCount / listCreditsByOwner (issue #541)', () =
       data: [],
       offset: 5,
       limit: 15,
+    });
+  });
+});
+
+describe('CreditsService.listCreditsByProject pagination (#1525)', () => {
+  function buildSvc(mockStellarService: any): CreditsService {
+    return new CreditsService(
+      mockStellarService,
+      mockConfig,
+      {} as any,
+      new InMemoryCreditRepository(),
+      new CacheService(mockConfig),
+    );
+  }
+
+  it('slices project credits according to page and limit and returns metadata', async () => {
+    const ids = ['01', '02', '03', '04', '05'].map((b) => b.repeat(32));
+    const retval = nativeToScVal(ids.map((id) => Buffer.from(id, 'hex')));
+    const svc = buildSvc({
+      readContract: jest.fn().mockResolvedValue(retval),
+    });
+
+    const page1 = await svc.listCreditsByProject('PROJ-1', 1, 2);
+    expect(page1).toEqual({
+      data: ids.slice(0, 2),
+      total: 5,
+      page: 1,
+      limit: 2,
+    });
+
+    const page3 = await svc.listCreditsByProject('PROJ-1', 3, 2);
+    expect(page3).toEqual({
+      data: ids.slice(4, 5),
+      total: 5,
+      page: 3,
+      limit: 2,
+    });
+  });
+
+  it('clamps limit between 1 and 100 and page >= 1', async () => {
+    const ids = ['aa'.repeat(32), 'bb'.repeat(32)];
+    const retval = nativeToScVal(ids.map((id) => Buffer.from(id, 'hex')));
+    const svc = buildSvc({
+      readContract: jest.fn().mockResolvedValue(retval),
+    });
+
+    const resLow = await svc.listCreditsByProject('PROJ-1', 0, -5);
+    expect(resLow).toEqual({
+      data: [ids[0]],
+      total: 2,
+      page: 1,
+      limit: 1,
+    });
+
+    const resHigh = await svc.listCreditsByProject('PROJ-1', 1, 500);
+    expect(resHigh).toEqual({
+      data: ids,
+      total: 2,
+      page: 1,
+      limit: 100,
+    });
+  });
+
+  it('returns empty paginated response when contract returns null', async () => {
+    const svc = buildSvc({ readContract: jest.fn().mockResolvedValue(null) });
+    await expect(svc.listCreditsByProject('PROJ-1')).resolves.toEqual({
+      data: [],
+      total: 0,
+      page: 1,
+      limit: 20,
     });
   });
 });
