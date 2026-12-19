@@ -152,4 +152,21 @@ describe('Credit retirement lifecycle (e2e)', () => {
       .send({ reason: 'offset' })
       .expect(409);
   });
+
+  it('rejects POST /retirement/batch when buyerPublicKey does not match authenticated user', async () => {
+    const spoofedBuyer =
+      'GBSOK5REZRYMHX5ZJNDZUPUKLDVSAXTJ6D5OKXWOEENUTLZHOP2TWZDY';
+
+    await request(app.getHttpServer())
+      .post('/retirement/batch')
+      .set('Idempotency-Key', 'e2e-batch-spoof-key')
+      .send({
+        buyerPublicKey: spoofedBuyer,
+        creditIds: ['ab'.repeat(32)],
+        tonnes: ['1000000'],
+        reason: '2024 Scope 3 offset',
+        nonce: 1,
+      })
+      .expect(403);
+  });
 });

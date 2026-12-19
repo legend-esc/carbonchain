@@ -13,6 +13,7 @@ import { ConfigService } from '@nestjs/config';
 import { MarketplaceService } from './marketplace.service';
 import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
+import { CacheService } from '../common/cache.service';
 import { scValToNative } from '@stellar/stellar-sdk';
 
 jest.mock('@stellar/stellar-sdk', () => ({
@@ -40,6 +41,11 @@ const mockKeypairService = {
   getAdminKeypair: jest.fn().mockReturnValue({ publicKey: () => 'GADMIN' }),
 };
 
+const mockCacheService = {
+  get: jest.fn().mockResolvedValue(null),
+  set: jest.fn().mockResolvedValue(true),
+};
+
 const mockConfigService = {
   get: jest.fn().mockImplementation((key: string, def: string) => {
     if (key === 'MARKETPLACE_CONTRACT_ID')
@@ -64,6 +70,7 @@ describe('MarketplaceService — mapMarketplaceError', () => {
         { provide: StellarService, useValue: mockStellarService },
         { provide: StellarKeypairService, useValue: mockKeypairService },
         { provide: ConfigService, useValue: mockConfigService },
+        { provide: CacheService, useValue: mockCacheService },
       ],
     }).compile();
 
@@ -379,6 +386,87 @@ describe('MarketplaceService — mapMarketplaceError', () => {
 
       // The readContract should have been called with a limit ≤ MAX_LISTINGS+1.
       expect(mockStellarService.readContract).toHaveBeenCalled();
+    });
+
+    it('scans subsequent pages and preserves nextCursor when filters discard items (#1532)', async () => {
+      // 6 raw offers; only indices 1, 3, 4, 5 match methodology='VCS'
+      const allOffers = makeRawOffers(6).map((o, i) => ({
+        ...o,
+        methodology: i === 0 || i === 2 ? 'REDD+' : 'VCS',
+      }));
+
+      let callIndex = 0;
+      mockStellarService.readContract.mockImplementation(() => {
+        const start = callIndex * 3;
+        callIndex++;
+        return Promise.resolve(allOffers.slice(start, start + 3));
+      });
+
+      const page1 = await service.getListingsKeyset({
+        limit: 2,
+        methodology: 'VCS',
+      });
+
+      expect(page1.data).toHaveLength(2);
+      expect(page1.data.map((o) => o.id)).toEqual(['2', '4']);
+      expect(page1.nextCursor).toBeDefined();
+      expect(mockStellarService.readContract).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('#1532 — quoteOffer Redis caching via CacheService', () => {
+    it('returns cached quote from CacheService without simulating', async () => {
+      const cachedQuote = {
+        offerId: '1',
+        accountId: VALID_BUYER,
+        grossAmount: '1',
+        estimatedFee: '100',
+        netAmount: '101',
+        currency: 'XLM',
+        cachedAt: '2026-01-01T00:00:00.000Z',
+      };
+      mockCacheService.get.mockResolvedValueOnce(cachedQuote);
+
+      const result = await service.quoteOffer('1', VALID_BUYER);
+
+      expect(result).toEqual(cachedQuote);
+      expect(mockCacheService.get).toHaveBeenCalledWith(
+        `marketplace:quote:1:${VALID_BUYER}`,
+      );
+      expect(mockStellarService.readContract).not.toHaveBeenCalled();
+      expect(mockStellarService.simulateContractCall).not.toHaveBeenCalled();
+    });
+
+    it('caches newly computed quote in CacheService with 30s TTL', async () => {
+      mockCacheService.get.mockResolvedValueOnce(null);
+      mockStellarService.readContract.mockResolvedValueOnce({
+        id: BigInt(1),
+        seller: 'GSELLER',
+        credit_id: new Uint8Array(32),
+        price_xlm: BigInt(10_000_000),
+        tonnes: BigInt(1_000_000),
+        created_at: BigInt(1700000000),
+        active: true,
+        methodology: 'VCS',
+        payment_asset_code: 'XLM',
+        payment_asset_issuer: null,
+      });
+      mockStellarService.simulateContractCall.mockResolvedValueOnce({
+        latestLedger: 1234,
+        minResourceFee: '150',
+        transactionData: {},
+        result: { retval: null },
+        cost: { cpuInsns: '1000', memBytes: '2000' },
+        _parsed: true,
+      });
+
+      const result = await service.quoteOffer('1', VALID_BUYER);
+
+      expect(mockCacheService.set).toHaveBeenCalledWith(
+        `marketplace:quote:1:${VALID_BUYER}`,
+        result,
+        30,
+      );
     });
   });
 });

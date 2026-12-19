@@ -3,6 +3,7 @@ import {
   StreamableFile,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { RetirementController } from './retirement.controller';
 import { RetirementService } from './retirement.service';
@@ -15,6 +16,7 @@ import { StellarAddressPipe } from '../common/pipes/stellar-address.pipe';
 
 const mockRetirementService = {
   retire: jest.fn(),
+  batchRetire: jest.fn(),
   getRetirement: jest.fn(),
   listRetirements: jest.fn(),
   getRetirementsByAccount: jest.fn(),
@@ -311,6 +313,51 @@ describe('RetirementController', () => {
           'SCZANGBA5RLKJSZDFNHH36MYQC5B5D53F2LHWKDV7Q4DGZCRDNZNMZW',
         ),
       ).toThrow(BadRequestException);
+    });
+  });
+
+  describe('batchRetire — buyer binding', () => {
+    const SPOOFED_BUYER =
+      'GOTHER5REZRYMHX5ZJNDZUPUKLDVSAXTJ6D5OKXWOEENUTLZHOP2XYZ';
+
+    it('binds buyerPublicKey to req.user.account when matching', async () => {
+      const dto = {
+        buyerPublicKey: VALID_STELLAR_ADDRESS,
+        creditIds: ['a1b2c3d4'],
+        tonnes: ['1000000'],
+        reason: '2024 Scope 3 offset',
+        nonce: 1,
+      };
+      mockRetirementService.batchRetire.mockResolvedValueOnce({
+        retirementIds: ['ret-1'],
+        totalTonnes: '1000000',
+      });
+
+      await controller.batchRetire(dto, {
+        user: { account: VALID_STELLAR_ADDRESS },
+      });
+
+      expect(mockRetirementService.batchRetire).toHaveBeenCalledWith({
+        ...dto,
+        buyerPublicKey: VALID_STELLAR_ADDRESS,
+      });
+    });
+
+    it('rejects spoofed buyerPublicKey with ForbiddenException', () => {
+      const dto = {
+        buyerPublicKey: SPOOFED_BUYER,
+        creditIds: ['a1b2c3d4'],
+        tonnes: ['1000000'],
+        reason: '2024 Scope 3 offset',
+        nonce: 1,
+      };
+
+      expect(() =>
+        controller.batchRetire(dto, {
+          user: { account: VALID_STELLAR_ADDRESS },
+        }),
+      ).toThrow(ForbiddenException);
+      expect(mockRetirementService.batchRetire).not.toHaveBeenCalled();
     });
   });
 });

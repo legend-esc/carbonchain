@@ -10,6 +10,7 @@ import {
   ParseIntPipe,
   DefaultValuePipe,
   NotFoundException,
+  ForbiddenException,
   StreamableFile,
   Header,
   Res,
@@ -78,13 +79,25 @@ export class RetirementController {
   @ApiOperation({ summary: 'Batch retire multiple credits at once' })
   @ApiResponse({ status: 201, description: 'Credits retired in batch' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 429, description: 'Too Many Requests' })
   @Throttle({ limit: 5, ttl: 60000 })
   @UseGuards(JwtAuthGuard, ThrottlerGuard)
   @Idempotent()
   @Post('batch')
-  batchRetire(@Body() dto: BatchRetireDto): Promise<BatchRetireResult> {
-    return this.retirementService.batchRetire(dto);
+  batchRetire(
+    @Body() dto: BatchRetireDto,
+    @Request() req: { user: { account: string } },
+  ): Promise<BatchRetireResult> {
+    if (dto.buyerPublicKey && dto.buyerPublicKey !== req.user.account) {
+      throw new ForbiddenException(
+        'Cannot batch retire on behalf of another buyer',
+      );
+    }
+    return this.retirementService.batchRetire({
+      ...dto,
+      buyerPublicKey: req.user.account,
+    });
   }
 
   @ApiOperation({

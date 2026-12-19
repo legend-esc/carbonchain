@@ -521,7 +521,9 @@ export class OracleService {
         return { data: [], total: 0, page, pageSize };
       }
 
-      raw = this.deserializeHistory(contractResponse);
+      raw = this.deserializeHistory(
+        this.decodeContractHistory(contractResponse),
+      );
       await this.cacheService.set(cacheKey, raw, HISTORY_CACHE_TTL);
     }
 
@@ -531,6 +533,21 @@ export class OracleService {
     const data = raw.slice(offset, offset + pageSize);
 
     return { data, total, page, pageSize };
+  }
+
+  /**
+   * Decode a raw contract `get_history` return value (`xdr.ScVal` in live
+   * Soroban RPC responses, or a pre-decoded array in unit test mocks).
+   */
+  private decodeContractHistory(contractResponse: unknown): unknown {
+    if (!contractResponse) {
+      return [];
+    }
+    return Array.isArray(contractResponse)
+      ? contractResponse
+      : scValToNative(
+          contractResponse as Parameters<typeof scValToNative>[0],
+        );
   }
 
   /**
@@ -611,7 +628,9 @@ export class OracleService {
         contractResponse = [];
       }
 
-      raw = this.deserializeHistory(contractResponse);
+      raw = this.deserializeHistory(
+        this.decodeContractHistory(contractResponse),
+      );
       await this.cacheService.set(historyCacheKey, raw, HISTORY_CACHE_TTL);
     }
 
