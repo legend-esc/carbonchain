@@ -18,7 +18,7 @@ import {
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { CreditsService } from '../src/credits/credits.service';
-import { CreditStatus } from '../../shared';
+import { CreditStatus } from '@shared';
 import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
 import { AdminGuard } from '../src/admin/admin.guard';
 

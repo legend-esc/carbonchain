@@ -12,7 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { nativeToScVal, scValToNative, rpc } from '@stellar/stellar-sdk';
-import { CreditStatus, RetirementRecord } from '../../../shared';
+import { CreditStatus, RetirementRecord } from '@shared';
 import { RetirementEntity } from './retirement.entity';
 import type {
   CertificateHashStatus,

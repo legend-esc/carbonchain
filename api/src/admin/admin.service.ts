@@ -9,7 +9,7 @@ import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { nativeToScVal, scValToNative } from '@stellar/stellar-sdk';
 import { AdminAuditEntity } from './admin-audit.entity';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 
 /**
  * #926 — tri-state contract pause probe.

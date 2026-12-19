@@ -20,7 +20,7 @@ import {
   OpenSearchService,
   type ProjectSearchResult,
 } from './opensearch.service';
-import type { ProjectProfile } from '../../../shared';
+import type { ProjectProfile } from '@shared';
 import { Idempotent } from '../common/idempotency.interceptor';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 

@@ -5,7 +5,7 @@ import {
   CertificateVerification,
 } from './retirement.service';
 import { CertificateService } from './certificate.service';
-import { RetirementRecord } from '../../../shared';
+import { RetirementRecord } from '@shared';
 import { CertificateResponseDto } from './dto/certificate-response.dto';
 
 function makeRetirement(

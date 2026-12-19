@@ -6,7 +6,7 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "build": "nest build",
+    "build": "nest build && tsc-alias -p tsconfig.build.json",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
@@ -86,9 +86,11 @@
     "prettier": "^3.4.2",
     "source-map-support": "^0.5.21",
     "supertest": "^7.0.0",
+    "toxiproxy-node-client": "^4.1.0",
     "ts-jest": "^29.4.11",
     "ts-loader": "^9.5.2",
     "ts-node": "^10.9.2",
+    "tsc-alias": "^1.9.12",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^5.7.3",
     "typescript-eslint": "^8.60.0"
@@ -122,12 +124,17 @@
       "/node_modules/(?!.*(uint8array-extras|@exodus|@stellar|eventsource|@noble|ip-range-check|jsvu|@ledgerhq|@cosmjs|base32-decode|bech32|ripemd160|sha256-uint8array|bip39|elliptic|hash.js|bn.js|readable-stream|bufferutil|utf-8-validate|node-fetch|data-uri-to-buffer|fetch-blob|formdata-polyfill|web-streams-polyfill|blakejs|bs58|js-sha3|elliptic|aes-js|tiny-secp256k1|secp256k1|@scroll-tech|superstruct|isows|stellar-sdk)/)"
     ],
     "moduleNameMapper": {
-      "^ip-range-check$": "<rootDir>/../test/__mocks__/ip-range-check.js"
+      "^ip-range-check$": "<rootDir>/../test/__mocks__/ip-range-check.js",
+      "^@shared$": "<rootDir>/../../shared/index.ts"
     },
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "roots": [
+      "<rootDir>",
+      "<rootDir>/../../shared"
+    ]
   }
 }

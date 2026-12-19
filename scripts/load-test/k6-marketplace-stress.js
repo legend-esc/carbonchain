@@ -5,9 +5,9 @@
  * and calling transaction build / quote endpoints over a 5-minute ramp-up.
  *
  * Endpoints exercised:
- *   1. GET  /api/v1/marketplace/listings
- *   2. POST /api/v1/marketplace/offers/:id/quote
- *   3. GET  /api/v1/marketplace/offer/:id/xdr?buyerPublicKey=... (when JWT_TOKEN set)
+ *   1. GET  /marketplace/listings
+ *   2. POST /marketplace/offers/:id/quote
+ *   3. GET  /marketplace/offer/:id/xdr?buyerPublicKey=... (when JWT_TOKEN set)
  *
  * Usage:
  *   BASE_URL=http://localhost:3000 k6 run scripts/load-test/k6-marketplace-stress.js
@@ -27,7 +27,7 @@ const buildTxLatency = new Trend('marketplace_build_tx_latency', true);
 // ── Configuration ────────────────────────────────────────────────────────────
 const BASE_URL = __ENV.BASE_URL || 'http://localhost:3000';
 const DURATION_OVERRIDE = __ENV.DURATION_OVERRIDE || '';
-const API_BASE = `${BASE_URL}/api/v1`;
+const API_BASE = `${BASE_URL}${__ENV.API_PREFIX || ''}`;
 const JWT_TOKEN = __ENV.JWT_TOKEN || '';
 const BUYER_PUBLIC_KEY =
   __ENV.BUYER_PUBLIC_KEY ||

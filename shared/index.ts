@@ -220,7 +220,12 @@ export function stroopsToXlm(stroops: bigint | string | number): string {
  * @throws {TypeError}  when xlm cannot be parsed as a decimal number.
  */
 export function xlmToStroops(xlm: string | number): bigint {
-  const str = String(xlm).trim();
+  // String(0.0000001) is "1e-7"; expand exponent notation from number
+  // inputs so small/large values parse as plain decimals.
+  const str =
+    typeof xlm === "number" && /[eE]/.test(String(xlm))
+      ? xlm.toFixed(20)
+      : String(xlm).trim();
   if (!/^-?\d+(\.\d+)?$/.test(str)) {
     throw new TypeError(`xlmToStroops: invalid XLM amount "${xlm}"`);
   }
@@ -230,4 +235,31 @@ export function xlmToStroops(xlm: string | number): bigint {
   const [wholePart, fracPart = ""] = str.split(".");
   const fracPadded = fracPart.padEnd(7, "0").slice(0, 7);
   return BigInt(wholePart) * STROOPS_PER_XLM + BigInt(fracPadded);
+}
+
+/**
+ * Format a stroop amount as a human-readable XLM string for display purposes.
+ * Alias of stroopsToXlm; the name clarifies intent at call-sites.
+ */
+export const formatXlm = stroopsToXlm;
+
+// ── Shared auth/API response types ───────────────────────────────────────────
+// Single source of truth for the REST payloads exchanged between the API's
+// auth controller and the frontend; both sides import from here instead of
+// redeclaring the shapes.
+
+/** Response of `GET /auth/challenge`: SEP-10 challenge transaction to sign. */
+export interface ChallengeResponse {
+  transaction: string;
+  network_passphrase: string;
+}
+
+/** Response of `POST /auth/token`: issued JWT for the authenticated account. */
+export interface TokenResponse {
+  access_token: string;
+}
+
+/** Response of `GET /auth/me`: the authenticated Stellar account. */
+export interface MeResponse {
+  account: string;
 }

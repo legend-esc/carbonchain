@@ -4,7 +4,7 @@ import { AdminService } from './admin.service';
 import { AdminGuard } from './admin.guard';
 import { ReportsService } from './reports.service';
 import { ReconciliationService } from '../reconciliation/reconciliation.service';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 import { NotImplementedException } from '@nestjs/common';
 
 const mockReq = {

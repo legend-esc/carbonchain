@@ -16,7 +16,7 @@ import {
   CreditMetadata,
   CreditStatus,
   VerifierReputation,
-} from '../../../shared';
+} from '@shared';
 import { CacheService } from '../common/cache.service';
 import { VerifierEntity } from './verifier.entity';
 import type { IVerifierRepository } from './verifier.repository';

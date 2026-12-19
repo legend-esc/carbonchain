@@ -16,7 +16,7 @@ import { VerifierMetricsService } from './verifier-metrics.service';
 import { DepositStakeDto, WithdrawStakeDto } from './dto/stake.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../admin/admin.guard';
-import { VerifierReputation } from '../../../shared';
+import { VerifierReputation } from '@shared';
 
 // ── Minimal mock for VerifiersService ─────────────────────────────────────────
 const VALID_ADDRESS =

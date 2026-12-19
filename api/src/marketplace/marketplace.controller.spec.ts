@@ -9,7 +9,7 @@ import { MarketplaceController } from './marketplace.controller';
 import { MarketplaceService } from './marketplace.service';
 import { WashTradingDetectorService } from './wash-trading-detector.service';
 import { CreateOfferDto } from './dto/create-offer.dto';
-import { Offer } from '../../../shared';
+import { Offer } from '@shared';
 
 describe('MarketplaceController', () => {
   let controller: MarketplaceController;

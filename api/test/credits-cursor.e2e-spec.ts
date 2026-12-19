@@ -26,7 +26,7 @@ import { StellarService } from './../src/stellar/stellar.service';
 import type { ICreditRepository } from './../src/credits/credit.repository';
 import { CREDIT_REPOSITORY } from './../src/credits/credit.repository';
 import { JwtAuthGuard } from './../src/auth/jwt-auth.guard';
-import { CreditStatus } from '../../shared';
+import { CreditStatus } from '@shared';
 
 const TEST_ACCOUNT = 'GCRZUKNU2J5GLSYTZR4OLO7OBJJVHSMVBGG7IVUZU5FXMFHUDCLDGQJX';
 

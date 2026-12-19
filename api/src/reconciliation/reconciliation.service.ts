@@ -30,7 +30,7 @@ import { WebhooksService } from '../webhooks/webhooks.service';
 import { CacheService } from '../common/cache.service';
 import client from 'prom-client';
 import { getOrCreateMetric } from '../common/prometheus.util';
-import { CreditStatus } from '../../../shared';
+import { CreditStatus } from '@shared';
 
 export const RECONCILIATION_LOCK_KEY = 'reconciliation:nightly:lock';
 export const RECONCILIATION_LOCK_TTL_SECONDS = 3600;

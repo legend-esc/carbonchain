@@ -18,7 +18,7 @@ import {
 import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { CacheService } from '../common/cache.service';
-import { MrvDataPoint } from '../../../shared';
+import { MrvDataPoint } from '@shared';
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 

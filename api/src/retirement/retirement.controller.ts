@@ -25,7 +25,7 @@ import {
 import { RetirementRequestDto } from './dto/retire.dto';
 import { BatchRetireDto } from './dto/batch-retire.dto';
 import { BatchRetireBuildDto } from './dto/batch-retire-build.dto';
-import { RetirementRecord } from '../../../shared';
+import { RetirementRecord } from '@shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../admin/admin.guard';
 import { ThrottlerGuard, Throttle } from '../common/throttler.guard';
