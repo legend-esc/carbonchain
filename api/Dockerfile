@@ -6,7 +6,7 @@
 
 # ── Stage 1: builder ──────────────────────────────────────────────────────────
 # Install all dependencies (including devDependencies) and compile TypeScript.
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 
 WORKDIR /app
 
@@ -22,7 +22,7 @@ RUN cd api && npm run build
 
 # ── Stage 2: runner ───────────────────────────────────────────────────────────
 # Minimal image: production deps only, no source, no build toolchain.
-FROM node:20-alpine AS runner
+FROM node:26-alpine AS runner
 
 # Create a dedicated unprivileged user. Alpine's built-in `node` UID is 1000;
 # we create `nodejs` at UID 1001 to avoid colliding with any host mapping.
