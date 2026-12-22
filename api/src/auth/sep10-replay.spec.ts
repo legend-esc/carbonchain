@@ -131,11 +131,13 @@ describe('SEP-10 replay protection (Issue #932)', () => {
               cacheStore.delete(key);
               return Promise.resolve();
             }),
-            incrWithExpire: jest.fn().mockImplementation(async (key: string) => {
-              const next = Number(cacheStore.get(key) ?? 0) + 1;
-              cacheStore.set(key, next);
-              return next;
-            }),
+            incrWithExpire: jest
+              .fn()
+              .mockImplementation(async (key: string) => {
+                const next = Number(cacheStore.get(key) ?? 0) + 1;
+                cacheStore.set(key, next);
+                return next;
+              }),
           },
         },
       ],
@@ -216,9 +218,7 @@ describe('SEP-10 replay protection (Issue #932)', () => {
       expect(fulfilled).toHaveLength(1);
       expect(rejected).toHaveLength(4);
       for (const r of rejected) {
-        expect((r as PromiseRejectedResult).reason).toBeInstanceOf(
-          UnauthorizedException,
-        );
+        expect(r.reason).toBeInstanceOf(UnauthorizedException);
       }
     });
 

@@ -117,7 +117,8 @@ describe('CertificatesComponent — PDF Blob Response Handling', () => {
     expect(component.pdfError()).toBeNull();
 
     fixture.detectChanges();
-    const iframe: HTMLIFrameElement | null = fixture.nativeElement.querySelector('iframe.pdf-frame');
+    const iframe: HTMLIFrameElement | null =
+      fixture.nativeElement.querySelector('iframe.pdf-frame');
     expect(iframe).toBeTruthy();
     expect(iframe?.getAttribute('src')).toBe('blob:http://localhost/mock-pdf-uuid');
   });

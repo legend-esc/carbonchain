@@ -12,11 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import { StellarService } from '../stellar/stellar.service';
 import { StellarKeypairService } from '../stellar/stellar-keypair.service';
 import { scValToNative, nativeToScVal } from '@stellar/stellar-sdk';
-import {
-  CreditMetadata,
-  CreditStatus,
-  VerifierReputation,
-} from '@shared';
+import { CreditMetadata, CreditStatus, VerifierReputation } from '@shared';
 import { CacheService } from '../common/cache.service';
 import { VerifierEntity } from './verifier.entity';
 import type { IVerifierRepository } from './verifier.repository';

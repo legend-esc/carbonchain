@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { ConnectWalletComponent } from './connect-wallet.component';
 import { StellarWalletService } from '../services/stellar-wallet.service';
 import { AuthService } from '../services/auth.service';
@@ -65,6 +66,7 @@ describe('ConnectWalletComponent', () => {
       await TestBed.configureTestingModule({
         imports: [ConnectWalletComponent],
         providers: [
+          provideRouter([]),
           { provide: StellarWalletService, useValue: walletStub },
           { provide: AuthService, useValue: authStub },
           { provide: TranslationService, useValue: translationStub },
@@ -95,6 +97,7 @@ describe('ConnectWalletComponent', () => {
       await TestBed.configureTestingModule({
         imports: [ConnectWalletComponent],
         providers: [
+          provideRouter([]),
           { provide: StellarWalletService, useValue: walletStub },
           { provide: AuthService, useValue: authStub },
           { provide: TranslationService, useValue: translationStub },

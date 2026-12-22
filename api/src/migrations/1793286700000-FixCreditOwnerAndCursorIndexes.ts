@@ -15,7 +15,9 @@ export class FixCreditOwnerAndCursorIndexes1793286700000 implements MigrationInt
   name = 'FixCreditOwnerAndCursorIndexes1793286700000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "idx_credits_owner_address";`);
+    await queryRunner.query(
+      `DROP INDEX IF EXISTS "idx_credits_owner_address";`,
+    );
     await queryRunner.query(`
       CREATE INDEX IF NOT EXISTS "idx_credits_owner_address"
         ON "credits" ("owner");
@@ -34,7 +36,9 @@ export class FixCreditOwnerAndCursorIndexes1793286700000 implements MigrationInt
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`DROP INDEX IF EXISTS "idx_credits_issued_at_id";`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "idx_credits_owner_address";`);
+    await queryRunner.query(
+      `DROP INDEX IF EXISTS "idx_credits_owner_address";`,
+    );
     await queryRunner.query(`
       CREATE INDEX IF NOT EXISTS "idx_credits_owner_address"
         ON "credits" ("issuer");

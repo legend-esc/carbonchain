@@ -8,7 +8,10 @@ import { ComponentRef } from '@angular/core';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { AuthService } from '../core/services/auth.service';
 import { ApiService } from '../core/services/api.service';
-import { CurrencyStateService, CURRENCY_STORAGE_KEY } from '../shared/services/currency-state.service';
+import {
+  CurrencyStateService,
+  CURRENCY_STORAGE_KEY,
+} from '../shared/services/currency-state.service';
 
 const mockOffer: Offer = {
   id: '42',

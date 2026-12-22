@@ -450,7 +450,9 @@ describe('WebhooksService', () => {
         service.validateWebhookUrl('https://multi.example.com/hook'),
       ).rejects.toThrow(BadRequestException);
 
-      expect(lookupSpy).toHaveBeenCalledWith('multi.example.com', { all: true });
+      expect(lookupSpy).toHaveBeenCalledWith('multi.example.com', {
+        all: true,
+      });
       lookupSpy.mockRestore();
     });
 
@@ -481,7 +483,9 @@ describe('WebhooksService', () => {
 
       mockedAxios.post = jest
         .fn()
-        .mockRejectedValueOnce(new Error('Maximum number of redirects exceeded'));
+        .mockRejectedValueOnce(
+          new Error('Maximum number of redirects exceeded'),
+        );
 
       await service.processQueue();
 

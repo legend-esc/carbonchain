@@ -1,6 +1,8 @@
-import { Component, effect, inject, OnDestroy, OnInit } from '@angular/core';
-import { RouterOutlet, RouterLink } from '@angular/router';
-import { SwUpdate } from '@angular/service-worker';
+import { Component, DestroyRef, effect, inject, OnDestroy, OnInit } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterOutlet, RouterLink, RouterLinkActive } from '@angular/router';
+import { SwUpdate, VersionReadyEvent } from '@angular/service-worker';
+import { filter } from 'rxjs';
 import { ConnectWalletComponent } from './core/components/connect-wallet.component';
 import { NetworkIndicatorComponent } from './core/components/network-indicator.component';
 import { LocaleSwitcherComponent } from './core/components/locale-switcher.component';
@@ -25,6 +27,8 @@ import { ToastContainerComponent } from './core/components/toast-container.compo
 // Issue #1334
 import { CurrencySelectorComponent } from './shared/components/price-display.component';
 import { CurrencyStateService } from './shared/services/currency-state.service';
+import { AuthService } from './core/services/auth.service';
+import { ToastService } from './core/services/toast.service';
 
 @Component({
   selector: 'app-root',

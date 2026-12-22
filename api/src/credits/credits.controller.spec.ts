@@ -3,6 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { CreditsController } from './credits.controller';
 import { CreditsService } from './credits.service';
 import { RetirementService } from '../retirement/retirement.service';
+import { AdminGuard } from '../admin/admin.guard';
 
 // === Mock services
 
@@ -44,7 +45,10 @@ describe('CreditsController — listCredits pagination bounds', () => {
         { provide: CreditsService, useValue: mockCreditsService },
         { provide: RetirementService, useValue: mockRetirementService },
       ],
-    }).compile();
+    })
+      .overrideGuard(AdminGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
 
     controller = module.get<CreditsController>(CreditsController);
   });

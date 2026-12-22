@@ -654,7 +654,7 @@ const PLATFORM_FEE_PCT = 0.015; // 1.5% platform fee
 })
 export class RetireWizardComponent implements OnInit {
   private readonly auth = inject(AuthService);
-  private readonly wallet = inject(StellarWalletService);
+  readonly wallet = inject(StellarWalletService);
   private readonly api = inject(ApiService);
   readonly store = inject(CreditStore);
   private readonly toast = inject(ToastService);

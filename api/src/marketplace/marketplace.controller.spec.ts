@@ -152,7 +152,10 @@ describe('MarketplaceController', () => {
 
     it('is marked with @Idempotent()', () => {
       expect(
-        Reflect.getMetadata('idempotent', MarketplaceController.prototype.createOffer),
+        Reflect.getMetadata(
+          'idempotent',
+          MarketplaceController.prototype.createOffer,
+        ),
       ).toBe(true);
     });
   });
@@ -242,9 +245,9 @@ describe('MarketplaceController', () => {
     });
 
     it('throws ForbiddenException when :address does not match req.user.account', () => {
-      expect(() =>
-        controller.cancelOffer(42, OTHER_SELLER, mockReq),
-      ).toThrow(ForbiddenException);
+      expect(() => controller.cancelOffer(42, OTHER_SELLER, mockReq)).toThrow(
+        ForbiddenException,
+      );
       expect(mockMarketplaceService.cancelOffer).not.toHaveBeenCalled();
     });
 
@@ -277,7 +280,10 @@ describe('MarketplaceController', () => {
 
     it('is marked with @Idempotent()', () => {
       expect(
-        Reflect.getMetadata('idempotent', MarketplaceController.prototype.buyOffer),
+        Reflect.getMetadata(
+          'idempotent',
+          MarketplaceController.prototype.buyOffer,
+        ),
       ).toBe(true);
     });
   });

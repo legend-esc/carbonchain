@@ -76,10 +76,14 @@ describe('AdminController', () => {
         {
           provide: ReconciliationService,
           useValue: {
-            runNightlyReconciliation: jest
+            runNightlyReconciliation: jest.fn().mockResolvedValue({
+              skipped: false,
+              driftCount: 0,
+              correctedCount: 0,
+            }),
+            getDiscrepancies: jest
               .fn()
-              .mockResolvedValue({ skipped: false, driftCount: 0, correctedCount: 0 }),
-            getDiscrepancies: jest.fn().mockResolvedValue({ rows: [], total: 0 }),
+              .mockResolvedValue({ rows: [], total: 0 }),
           },
         },
       ],

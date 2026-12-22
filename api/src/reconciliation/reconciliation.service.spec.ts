@@ -11,7 +11,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { getDataSourceToken } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { ReconciliationService, RECONCILIATION_LOCK_KEY } from './reconciliation.service';
+import {
+  ReconciliationService,
+  RECONCILIATION_LOCK_KEY,
+} from './reconciliation.service';
 import { CreditEntity } from '../credits/credit.entity';
 import { StellarService } from '../stellar/stellar.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
@@ -107,9 +110,11 @@ describe('ReconciliationService', () => {
       const creditId = 'deadbeef';
       inMemoryCredits.push(makeCredit(creditId, CreditStatus.Active));
 
-      jest
-        .spyOn(service, 'fetchChainCredit')
-        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: 'retired',
+        owner: 'GOWNER',
+        tonnes: '1000000',
+      });
 
       const drifts = await service.reconcileIds([creditId]);
 
@@ -157,9 +162,11 @@ describe('ReconciliationService', () => {
       const creditId = 'deadbeef';
       inMemoryCredits.push(makeCredit(creditId, CreditStatus.Active));
 
-      jest
-        .spyOn(service, 'fetchChainCredit')
-        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: 'retired',
+        owner: 'GOWNER',
+        tonnes: '1000000',
+      });
 
       await service.reconcileIds([creditId]);
 
@@ -195,9 +202,11 @@ describe('ReconciliationService', () => {
     });
 
     it('skips a credit not found in the DB', async () => {
-      jest
-        .spyOn(service, 'fetchChainCredit')
-        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: 'retired',
+        owner: 'GOWNER',
+        tonnes: '1000000',
+      });
       const drifts = await service.reconcileIds(['nonexistent']);
       expect(drifts).toHaveLength(0);
     });
@@ -216,7 +225,11 @@ describe('ReconciliationService', () => {
 
       const result = await service.runNightlyReconciliation();
 
-      expect(result).toEqual({ skipped: true, driftCount: 0, correctedCount: 0 });
+      expect(result).toEqual({
+        skipped: true,
+        driftCount: 0,
+        correctedCount: 0,
+      });
       expect(mockCreditRepo.find).not.toHaveBeenCalled();
       expect(mockCacheService.del).not.toHaveBeenCalled();
     });
@@ -231,15 +244,19 @@ describe('ReconciliationService', () => {
         expect.objectContaining({ pid: expect.any(Number) }),
         expect.any(Number),
       );
-      expect(mockCacheService.del).toHaveBeenCalledWith(RECONCILIATION_LOCK_KEY);
+      expect(mockCacheService.del).toHaveBeenCalledWith(
+        RECONCILIATION_LOCK_KEY,
+      );
     });
 
     it('fires a webhook alert when drift is detected', async () => {
       inMemoryCredits.push(makeCredit('aa', CreditStatus.Active));
 
-      jest
-        .spyOn(service, 'fetchChainCredit')
-        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: 'retired',
+        owner: 'GOWNER',
+        tonnes: '1000000',
+      });
 
       await service.runNightlyReconciliation();
 
@@ -271,7 +288,11 @@ describe('ReconciliationService', () => {
 
       jest
         .spyOn(service, 'fetchChainCredit')
-        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' })
+        .mockResolvedValueOnce({
+          status: 'retired',
+          owner: 'GOWNER',
+          tonnes: '1000000',
+        })
         .mockResolvedValueOnce({
           status: CreditStatus.Active,
           owner: 'GOWNER',
@@ -288,9 +309,11 @@ describe('ReconciliationService', () => {
 
     it('does not throw when webhook service fails', async () => {
       inMemoryCredits.push(makeCredit('cc', CreditStatus.Active));
-      jest
-        .spyOn(service, 'fetchChainCredit')
-        .mockResolvedValueOnce({ status: 'retired', owner: 'GOWNER', tonnes: '1000000' });
+      jest.spyOn(service, 'fetchChainCredit').mockResolvedValueOnce({
+        status: 'retired',
+        owner: 'GOWNER',
+        tonnes: '1000000',
+      });
       mockWebhooksService.triggerWebhooks.mockRejectedValueOnce(
         new Error('webhook delivery failed'),
       );

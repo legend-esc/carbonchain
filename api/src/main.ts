@@ -51,8 +51,7 @@ async function bootstrap() {
   // #38 & #1380 — Swagger/OpenAPI docs at /api/docs with dev test-account auth.
   // #1516 — disabled in production unless explicitly enabled via ENABLE_SWAGGER.
   const isProduction = process.env.NODE_ENV === 'production';
-  const swaggerEnabled =
-    !isProduction || process.env.ENABLE_SWAGGER === 'true';
+  const swaggerEnabled = !isProduction || process.env.ENABLE_SWAGGER === 'true';
 
   if (swaggerEnabled) {
     const devTestToken = !isProduction ? buildSwaggerDevJwt() : null;

@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 import { DashboardComponent } from './dashboard.component';
 import { CreditStore } from '../core/store/credit.store';
@@ -45,7 +46,7 @@ describe('DashboardComponent', () => {
       select: vi.fn(),
       credits: signal([mockCredit]),
       activeCredits: signal([mockCredit]),
-      retiredCredits: signal([]),
+      retiredCredits: signal<(typeof mockCredit)[]>([]),
       isLoading: signal(false),
       error: signal(null),
       selectedId: signal(null),
@@ -76,6 +77,7 @@ describe('DashboardComponent', () => {
     await TestBed.configureTestingModule({
       imports: [DashboardComponent],
       providers: [
+        provideRouter([]),
         { provide: CreditStore, useValue: storeSpy },
         { provide: StellarWalletService, useValue: walletSpy },
         { provide: ApiService, useValue: apiSpy },

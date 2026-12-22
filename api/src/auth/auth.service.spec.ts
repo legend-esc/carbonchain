@@ -43,6 +43,16 @@ function createFakeCache() {
     return true;
   });
 
+  const getDel = jest.fn(async <T>(key: string): Promise<T | null> => {
+    const entry = store.get(key);
+    store.delete(key);
+    if (!entry) return null;
+    if (entry.expiry && Math.floor(Date.now() / 1000) > entry.expiry) {
+      return null;
+    }
+    return entry.value as T;
+  });
+
   const mget = jest.fn(async <T>(keys: string[]): Promise<Array<T | null>> => {
     return keys.map((key) => {
       const entry = store.get(key);
@@ -68,7 +78,7 @@ function createFakeCache() {
     store.clear();
   };
 
-  return { set, get, del, clear, mget, scanKeys };
+  return { set, get, del, getDel, clear, mget, scanKeys };
 }
 
 type FakeCache = ReturnType<typeof createFakeCache>;
@@ -437,9 +447,7 @@ describe('AuthService', () => {
         familyId: 'family-1',
       });
       expect(result.refresh_token).toBeDefined();
-      expect(
-        await cache.get('auth:session:family-1'),
-      ).toBeNull();
+      expect(await cache.get('auth:session:family-1')).toBeNull();
     });
 
     it('lists only the requested account sessions using a single mget', async () => {
@@ -467,10 +475,7 @@ describe('AuthService', () => {
 
       const sessions = await service.getActiveSessions('GACCOUNT');
 
-      expect(sessions.map((s) => s.familyId)).toEqual([
-        'family-b',
-        'family-a',
-      ]);
+      expect(sessions.map((s) => s.familyId)).toEqual(['family-b', 'family-a']);
       expect(cache.scanKeys).toHaveBeenCalledWith('auth:session:GACCOUNT:*');
       expect(cache.mget).toHaveBeenCalledTimes(1);
       expect(cache.mget).toHaveBeenCalledWith([
@@ -490,9 +495,7 @@ describe('AuthService', () => {
     it('revokes a session at its account-scoped key', async () => {
       await service.issueTokenPair('GACCOUNT', 'family-1');
       await service.revokeSession('GACCOUNT', 'family-1');
-      expect(
-        await cache.get('auth:session:GACCOUNT:family-1'),
-      ).toBeNull();
+      expect(await cache.get('auth:session:GACCOUNT:family-1')).toBeNull();
       expect(await service.getActiveSessions('GACCOUNT')).toEqual([]);
     });
   });

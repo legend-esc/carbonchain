@@ -121,7 +121,7 @@
       ]
     },
     "transformIgnorePatterns": [
-      "/node_modules/(?!.*(uint8array-extras|@exodus|@stellar|eventsource|@noble|ip-range-check|jsvu|@ledgerhq|@cosmjs|base32-decode|bech32|ripemd160|sha256-uint8array|bip39|elliptic|hash.js|bn.js|readable-stream|bufferutil|utf-8-validate|node-fetch|data-uri-to-buffer|fetch-blob|formdata-polyfill|web-streams-polyfill|blakejs|bs58|js-sha3|elliptic|aes-js|tiny-secp256k1|secp256k1|@scroll-tech|superstruct|isows|stellar-sdk)/)"
+      "/node_modules/(?!.*(uint8array-extras|@exodus|@stellar|@nestjs/event-emitter|eventsource|@noble|ip-range-check|jsvu|@ledgerhq|@cosmjs|base32-decode|bech32|ripemd160|sha256-uint8array|bip39|elliptic|hash.js|bn.js|readable-stream|bufferutil|utf-8-validate|node-fetch|data-uri-to-buffer|fetch-blob|formdata-polyfill|web-streams-polyfill|blakejs|bs58|js-sha3|elliptic|aes-js|tiny-secp256k1|secp256k1|@scroll-tech|superstruct|isows|stellar-sdk)/)"
     ],
     "moduleNameMapper": {
       "^ip-range-check$": "<rootDir>/../test/__mocks__/ip-range-check.js",

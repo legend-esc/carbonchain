@@ -44,9 +44,9 @@ describe('App', () => {
     expect(compiled.querySelector('.logo')?.textContent).toContain('CarbonChain');
   });
 
-  it('should render skip-to-main link targeting #main-content and accessible nav links', async () => {
+  it('should render skip-to-main link targeting #main-content and accessible nav links', () => {
     const fixture = TestBed.createComponent(App);
-    await fixture.whenStable();
+    fixture.detectChanges();
     const compiled = fixture.nativeElement as HTMLElement;
 
     const skipLink = compiled.querySelector('a.skip-link') as HTMLAnchorElement | null;
@@ -66,21 +66,21 @@ describe('App', () => {
     expect(links).not.toContain('/admin');
   });
 
-  it('should show admin link only when auth.isAdmin() is true', async () => {
+  it('should show admin link only when auth.isAdmin() is true', () => {
     const adminPayload = btoa(JSON.stringify({ role: 'admin' }));
     sessionStorage.setItem('cc_jwt', `header.${adminPayload}.sig`);
 
     const fixture = TestBed.createComponent(App);
-    await fixture.whenStable();
+    fixture.detectChanges();
     const compiled = fixture.nativeElement as HTMLElement;
 
     const links = Array.from(compiled.querySelectorAll('nav a')).map((a) => a.getAttribute('href'));
     expect(links).toContain('/admin');
   });
 
-  it('should prompt user to reload on VERSION_READY service worker event', async () => {
+  it('should prompt user to reload on VERSION_READY service worker event', () => {
     const fixture = TestBed.createComponent(App);
-    await fixture.whenStable();
+    fixture.detectChanges();
     const toast = TestBed.inject(ToastService);
 
     versionUpdates$.next({

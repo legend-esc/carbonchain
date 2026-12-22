@@ -23,15 +23,12 @@ import { AdminGuard } from '../src/admin/admin.guard';
  * Implements the full subset used by AuthService.
  */
 class InMemoryCacheService {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private store = new Map<string, any>();
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async get<T = any>(key: string): Promise<T | null> {
     return this.store.has(key) ? (this.store.get(key) as T) : null;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async set(key: string, value: any, _ttl?: number): Promise<boolean> {
     this.store.set(key, value);
     return true;
@@ -41,7 +38,6 @@ class InMemoryCacheService {
     this.store.delete(key);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async mget<T = any>(keys: string[]): Promise<(T | null)[]> {
     return keys.map((key) =>
       this.store.has(key) ? (this.store.get(key) as T) : null,

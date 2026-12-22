@@ -164,8 +164,7 @@ export class MarketplaceController {
   @ApiResponse({ status: 200, description: 'Quote returned successfully' })
   @ApiResponse({ status: 400, description: 'Invalid offer or account ID' })
   @ApiResponse({ status: 404, description: 'Offer not found' })
-  @Post('offer/:id/quote')
-  @Post('offers/:id/quote')
+  @Post(['offer/:id/quote', 'offers/:id/quote'])
   quoteOffer(
     @Param('id') id: string,
     @Body() dto: QuoteOfferDto,

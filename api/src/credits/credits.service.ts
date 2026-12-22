@@ -802,7 +802,10 @@ export class CreditsService {
     limit = 20,
   ): Promise<{ data: string[]; total: number; page: number; limit: number }> {
     const safePage = Math.max(1, Math.floor(Number(page)) || 1);
-    const safeLimit = Math.min(Math.max(1, Math.floor(Number(limit)) || 1), 100);
+    const safeLimit = Math.min(
+      Math.max(1, Math.floor(Number(limit)) || 1),
+      100,
+    );
     try {
       this.logger.log(`Listing credits for project: ${projectId}`);
       const args = [nativeToScVal(projectId, { type: 'string' })];
@@ -815,7 +818,7 @@ export class CreditsService {
         return { data: [], total: 0, page: safePage, limit: safeLimit };
       }
       const native = scValToNative(retval) as Buffer[];
-      const all = native.map((buf) => buf.toString('hex'));
+      const all = native.map((buf) => Buffer.from(buf).toString('hex'));
       const total = all.length;
       const start = (safePage - 1) * safeLimit;
       const data = all.slice(start, start + safeLimit);
@@ -879,7 +882,7 @@ export class CreditsService {
       if (!retval) return { data: [], offset, limit };
       const native = scValToNative(retval) as Buffer[];
       return {
-        data: native.map((buf) => buf.toString('hex')),
+        data: native.map((buf) => Buffer.from(buf).toString('hex')),
         offset,
         limit,
       };

@@ -16,7 +16,15 @@ const config = JSON.parse(readFileSync(join(process.cwd(), 'ngsw-config.json'), 
   dataGroups: { name: string; urls: string[]; cacheConfig: { strategy: string } }[];
 };
 
-const MUTATION_URLS = ['retirement', 'retire', 'auth', 'verifiers', 'admin', 'offer', 'certificates'];
+const MUTATION_URLS = [
+  'retirement',
+  'retire',
+  'auth',
+  'verifiers',
+  'admin',
+  'offer',
+  'certificates',
+];
 
 describe('ngsw-config (#964)', () => {
   it('sets an app shell index for navigation fallback', () => {
@@ -60,7 +68,10 @@ describe('ngsw-config (#964)', () => {
     const seen = new Map<string, string>();
     for (const group of config.dataGroups) {
       for (const url of group.urls) {
-        expect(seen.has(url), `duplicate URL pattern "${url}" in ${group.name} and ${seen.get(url)}`).toBe(false);
+        expect(
+          seen.has(url),
+          `duplicate URL pattern "${url}" in ${group.name} and ${seen.get(url)}`,
+        ).toBe(false);
         seen.set(url, group.name);
       }
     }

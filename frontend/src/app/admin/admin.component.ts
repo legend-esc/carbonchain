@@ -240,7 +240,9 @@ import { StellarAddressValidatorDirective } from '../shared/validators/stellar-a
               [disabled]="isSlashing()"
               aria-label="Verifier address to slash"
             />
-            @if (slashAddressField.invalid && (slashAddressField.dirty || slashAddressField.touched)) {
+            @if (
+              slashAddressField.invalid && (slashAddressField.dirty || slashAddressField.touched)
+            ) {
               <span class="field-error" role="alert">Enter a valid Stellar G… address.</span>
             }
           </div>

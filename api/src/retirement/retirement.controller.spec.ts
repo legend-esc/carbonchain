@@ -409,9 +409,9 @@ describe('RetirementController', () => {
         new NotFoundException('Retirement missing-id not found'),
       );
 
-      await expect(
-        controller.reconcileCertHash('missing-id'),
-      ).rejects.toThrow(NotFoundException);
+      await expect(controller.reconcileCertHash('missing-id')).rejects.toThrow(
+        NotFoundException,
+      );
     });
 
     it('applies JwtAuthGuard and AdminGuard on reconcileCertHash', () => {
