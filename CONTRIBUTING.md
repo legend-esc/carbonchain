@@ -62,51 +62,51 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source $HOME/.cargo/env
 ```
 
-Install Soroban CLI:
+Install Stellar CLI:
 
 ```bash
-cargo install --locked soroban-cli
+cargo install --locked stellar-cli@26.1.0 --features opt
 ```
 
 Add WASM target:
 
 ```bash
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32v1-none
 ```
 
 Verify installation:
 
 ```bash
 rustc --version
-soroban --version
+stellar --version
 ```
 
 ---
 
 ### Node.js for API and Frontend
 
-Both the NestJS API and Angular frontend require Node.js 18+.
+Both the NestJS API and Angular frontend require Node.js 20+.
 
 Install Node.js via nvm (recommended):
 
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.0/install.sh | bash
-nvm install 18
-nvm use 18
+nvm install 20
+nvm use 20
 ```
 
 Install API dependencies:
 
 ```bash
 cd api
-npm install
+npm install --legacy-peer-deps
 ```
 
 Install frontend dependencies:
 
 ```bash
 cd frontend
-npm install
+npm install --legacy-peer-deps
 ```
 
 Install Angular CLI globally:
@@ -236,18 +236,11 @@ ng test --code-coverage
 
 ### Configuration Validation
 
-**Linux / macOS**
+**Linux / macOS / WSL2**
 
 ```bash
 ./validate_all.sh
 ./pre_deploy_validate.sh
-```
-
-**Windows**
-
-```powershell
-.\validate_all.ps1
-.\pre_deploy_validate.ps1
 ```
 
 ---

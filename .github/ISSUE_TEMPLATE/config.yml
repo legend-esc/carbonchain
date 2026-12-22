@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/legend-esc/carbonchain/blob/main/SECURITY.md
+    about: Please report security vulnerabilities privately using the process described in SECURITY.md. Do not open a public issue.

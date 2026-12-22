@@ -6,7 +6,7 @@ Welcome to **CarbonChain**! This guide walks you through setting up a complete l
 
 ## Option A: One-Click Dev Container (Recommended)
 
-The repository includes a pre-configured [`.devcontainer/devcontainer.json`](../../.devcontainer/devcontainer.json) with **Rust**, **`wasm32-unknown-unknown`**, **Stellar/Soroban CLI (`stellar-cli@26.1.0`)**, **Node.js 22**, **Docker-in-Docker**, and recommended VS Code extensions.
+The repository includes a pre-configured [`.devcontainer/devcontainer.json`](../../.devcontainer/devcontainer.json) with **Rust**, **`wasm32v1-none`**, **Stellar/Soroban CLI (`stellar-cli@26.1.0`)**, **Node.js 22**, **Docker-in-Docker**, and recommended VS Code extensions.
 
 ### Using GitHub Codespaces
 1. Open the repository on GitHub and click **Code → Codespaces → Create codespace on main**.
@@ -35,7 +35,7 @@ If you prefer installing tools directly on your host machine:
 - **Rust (stable)** via [rustup.rs](https://rustup.rs):
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-  rustup target add wasm32-unknown-unknown
+  rustup target add wasm32v1-none
   ```
 - **Stellar / Soroban CLI**:
   ```bash
@@ -45,9 +45,9 @@ If you prefer installing tools directly on your host machine:
 
 ### 2. Install Workspace Dependencies
 ```bash
-npm ci
-cd api && npm ci && cd ..
-cd frontend && npm ci && cd ..
+npm ci --legacy-peer-deps
+cd api && npm ci --legacy-peer-deps && cd ..
+cd frontend && npm ci --legacy-peer-deps && cd ..
 ```
 
 ---
