@@ -4,40 +4,80 @@
 
 <header class="app-header">
   <span class="logo">🌿 CarbonChain</span>
-  <nav [attr.aria-label]="'nav.primaryLabel' | translate">
-    <a routerLink="/dashboard" routerLinkActive="active" ariaCurrentWhenActive="page">{{
-      'nav.dashboard' | translate
-    }}</a>
-    <a routerLink="/portfolio" routerLinkActive="active" ariaCurrentWhenActive="page">{{
-      'nav.portfolio' | translate
-    }}</a>
-    <a routerLink="/projects" routerLinkActive="active" ariaCurrentWhenActive="page">{{
-      'nav.projects' | translate
-    }}</a>
-    <a routerLink="/marketplace" routerLinkActive="active" ariaCurrentWhenActive="page">{{
-      'nav.marketplace' | translate
-    }}</a>
-    <a routerLink="/retire" routerLinkActive="active" ariaCurrentWhenActive="page">{{
-      'nav.retire' | translate
-    }}</a>
+  <button
+    type="button"
+    class="menu-toggle"
+    (click)="mobileMenuOpen.set(!mobileMenuOpen())"
+    [attr.aria-expanded]="mobileMenuOpen()"
+    aria-controls="primary-nav"
+    aria-label="Toggle navigation menu"
+  >
+    {{ mobileMenuOpen() ? '✕' : '☰' }}
+  </button>
+  <nav
+    id="primary-nav"
+    [class.nav-open]="mobileMenuOpen()"
+    [attr.aria-label]="'nav.primaryLabel' | translate"
+  >
+    <a
+      routerLink="/dashboard"
+      routerLinkActive="active"
+      ariaCurrentWhenActive="page"
+      (click)="mobileMenuOpen.set(false)"
+      >{{ 'nav.dashboard' | translate }}</a
+    >
+    <a
+      routerLink="/portfolio"
+      routerLinkActive="active"
+      ariaCurrentWhenActive="page"
+      (click)="mobileMenuOpen.set(false)"
+      >{{ 'nav.portfolio' | translate }}</a
+    >
+    <a
+      routerLink="/projects"
+      routerLinkActive="active"
+      ariaCurrentWhenActive="page"
+      (click)="mobileMenuOpen.set(false)"
+      >{{ 'nav.projects' | translate }}</a
+    >
+    <a
+      routerLink="/marketplace"
+      routerLinkActive="active"
+      ariaCurrentWhenActive="page"
+      (click)="mobileMenuOpen.set(false)"
+      >{{ 'nav.marketplace' | translate }}</a
+    >
+    <a
+      routerLink="/retire"
+      routerLinkActive="active"
+      ariaCurrentWhenActive="page"
+      (click)="mobileMenuOpen.set(false)"
+      >{{ 'nav.retire' | translate }}</a
+    >
     @if (auth.isAdmin()) {
-      <a routerLink="/admin" routerLinkActive="active" ariaCurrentWhenActive="page">{{
-        'nav.admin' | translate
-      }}</a>
+      <a
+        routerLink="/admin"
+        routerLinkActive="active"
+        ariaCurrentWhenActive="page"
+        (click)="mobileMenuOpen.set(false)"
+        >{{ 'nav.admin' | translate }}</a
+      >
     }
   </nav>
-  <app-network-indicator />
-  <!-- Issue #1334 — currency selector: all prices reformat app-wide -->
-  <app-currency-selector />
-  <app-locale-switcher />
-  <button
-    class="theme-toggle"
-    (click)="theme.toggle()"
-    [attr.aria-label]="theme.isDark() ? 'Switch to light mode' : 'Switch to dark mode'"
-  >
-    {{ theme.icon() }}
-  </button>
-  <app-connect-wallet [compact]="true" />
+  <div class="header-controls">
+    <app-network-indicator />
+    <!-- Issue #1334 — currency selector: all prices reformat app-wide -->
+    <app-currency-selector />
+    <app-locale-switcher />
+    <button
+      class="theme-toggle"
+      (click)="theme.toggle()"
+      [attr.aria-label]="theme.isDark() ? 'Switch to light mode' : 'Switch to dark mode'"
+    >
+      {{ theme.icon() }}
+    </button>
+    <app-connect-wallet [compact]="true" />
+  </div>
 </header>
 
 <main id="main-content" tabindex="-1">
