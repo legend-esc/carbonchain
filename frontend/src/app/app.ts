@@ -1,4 +1,4 @@
-import { Component, DestroyRef, effect, inject, OnDestroy, OnInit } from '@angular/core';
+import { Component, DestroyRef, effect, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterOutlet, RouterLink, RouterLinkActive } from '@angular/router';
 import { SwUpdate, VersionReadyEvent } from '@angular/service-worker';
@@ -55,6 +55,7 @@ export class App implements OnInit, OnDestroy {
   readonly theme = inject(ThemeService);
   readonly onlineStatus = inject(OnlineStatusService);
   readonly auth = inject(AuthService);
+  readonly mobileMenuOpen = signal(false);
   private readonly swUpdate = inject(SwUpdate, { optional: true });
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
