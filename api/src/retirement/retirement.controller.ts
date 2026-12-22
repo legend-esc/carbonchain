@@ -288,7 +288,10 @@ export class RetirementController {
   })
   @ApiResponse({ status: 200, description: 'Reconciliation result' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  @ApiResponse({ status: 403, description: 'Forbidden - admin access required' })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden - admin access required',
+  })
   @ApiResponse({ status: 404, description: 'Retirement not found' })
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Post('certificates/:id/reconcile')

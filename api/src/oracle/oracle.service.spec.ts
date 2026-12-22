@@ -5,10 +5,9 @@ import {
   ServiceUnavailableException,
   NotFoundException,
 } from '@nestjs/common';
-import { nativeToScVal } from '@stellar/stellar-sdk';
+import { Keypair, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import { ConfigService } from '@nestjs/config';
 import { createHmac } from 'crypto';
-import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import {
   OracleService,
   MrvWebhookDto,
@@ -26,8 +25,11 @@ const mockStellarService = {
   invokeContract: jest.fn(),
   readContract: jest.fn(),
 };
+const ADMIN_PUBLIC_KEY = Keypair.random().publicKey();
 const mockKeypairService = {
-  getAdminKeypair: jest.fn().mockReturnValue({ publicKey: () => 'GADMIN' }),
+  getAdminKeypair: jest
+    .fn()
+    .mockReturnValue({ publicKey: () => ADMIN_PUBLIC_KEY }),
 };
 const mockConfigService = {
   get: jest.fn((key: string, def?: unknown) => {

@@ -332,7 +332,7 @@ describe('RetireComponent', () => {
     const fixture = TestBed.createComponent(RetireComponent);
     const comp = fixture.componentInstance;
 
-    comp.draftStore.save({
+    comp['draftStore'].save({
       step: 2,
       credits: [credit],
       tonnes: credit.tonnes,

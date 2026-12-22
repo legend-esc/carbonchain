@@ -186,9 +186,7 @@ type RejectStep = 'idle' | 'open' | 'submitting';
               rows="4"
               placeholder="Describe the issue…"
               [(ngModel)]="rejectReason"
-              [attr.aria-invalid]="
-                !rejectReason.trim() && rejectAttempted() ? 'true' : null
-              "
+              [attr.aria-invalid]="!rejectReason.trim() && rejectAttempted() ? 'true' : null"
             ></textarea>
 
             @if (!rejectReason.trim() && rejectAttempted()) {

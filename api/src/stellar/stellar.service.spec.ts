@@ -579,7 +579,9 @@ describe('StellarService - sequence number integration', () => {
       const svc = mod.get<StellarService>(StellarService);
       svc.onModuleInit();
 
-      expect(Horizon.Server).toHaveBeenCalledWith('https://horizon.stellar.org');
+      expect(Horizon.Server).toHaveBeenCalledWith(
+        'https://horizon.stellar.org',
+      );
       expect(rpc.Server).toHaveBeenCalledWith(
         'https://soroban-mainnet.stellar.org',
       );

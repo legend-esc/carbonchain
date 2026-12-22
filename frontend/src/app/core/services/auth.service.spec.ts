@@ -314,13 +314,15 @@ describe('authInterceptor — 401 redirect', () => {
     expect(clearSession).toHaveBeenCalledTimes(1);
   });
 
-  it('redirects to "/" on 401 response', () => {
+  it('redirects to "/connect-wallet" with returnUrl on 401 response', () => {
     http.get('/api/credits').subscribe({ error: () => {} });
     controller.expectOne('/api/credits').flush('Unauthorized', {
       status: 401,
       statusText: 'Unauthorized',
     });
-    expect(navigate).toHaveBeenCalledWith(['/']);
+    expect(navigate).toHaveBeenCalledWith(['/connect-wallet'], {
+      queryParams: { returnUrl: '/dashboard' },
+    });
   });
 
   it('shows a toast message on 401 response', () => {

@@ -38,7 +38,9 @@ const DEFAULT_RESOURCE_FEE_STROOPS = 100_000;
 
         <dt>Listed Price</dt>
         <dd>
-          <app-price-display [stroops]="offer().price_raw ?? offer().price_amount ?? offer().price_xlm" />
+          <app-price-display
+            [stroops]="offer().price_raw ?? offer().price_amount ?? offer().price_xlm"
+          />
         </dd>
       </dl>
 
@@ -50,12 +52,16 @@ const DEFAULT_RESOURCE_FEE_STROOPS = 100_000;
 
           <dt>Estimated Resource Fee</dt>
           <dd>
-            <app-price-display [stroops]="resourceFeeStroops()" /> ({{ resourceFeeStroops() | number }} stroops)
+            <app-price-display [stroops]="resourceFeeStroops()" /> ({{
+              resourceFeeStroops() | number
+            }}
+            stroops)
           </dd>
 
           <dt class="total-label">Total Estimated Fee</dt>
           <dd class="total-value">
-            <app-price-display [stroops]="totalFeeStroops()" /> ({{ totalFeeStroops() | number }} stroops)
+            <app-price-display [stroops]="totalFeeStroops()" /> ({{ totalFeeStroops() | number }}
+            stroops)
           </dd>
         </dl>
       </section>

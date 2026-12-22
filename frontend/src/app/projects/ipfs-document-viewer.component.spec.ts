@@ -6,7 +6,7 @@ const SAMPLE_TEXT = 'carbonchain-audit-pdf';
 const SAMPLE_BYTES = new TextEncoder().encode(SAMPLE_TEXT);
 
 async function sha256Hex(data: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', data);
+  const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(data));
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
@@ -76,11 +76,8 @@ describe('IpfsDocumentViewerComponent', () => {
     fixture.componentRef.setInput('cid', 'bafybeivalid');
     fixture.componentRef.setInput('expectedHash', expectedHex);
     fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(component.status()).toBe('verified'));
     fixture.detectChanges();
-
-    expect(component.status()).toBe('verified');
     expect(component.computedHash()).toBe(expectedHex);
     expect(component.previewUrl()).toBeTruthy();
     expect(fixture.nativeElement.querySelector('.badge--verified')).toBeTruthy();
@@ -93,11 +90,8 @@ describe('IpfsDocumentViewerComponent', () => {
     fixture.componentRef.setInput('cid', 'bafybeiimage');
     fixture.componentRef.setInput('expectedHash', `0x${expectedHex}`);
     fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(component.status()).toBe('verified'));
     fixture.detectChanges();
-
-    expect(component.status()).toBe('verified');
     expect(component.isImage()).toBe(true);
   });
 
@@ -108,11 +102,8 @@ describe('IpfsDocumentViewerComponent', () => {
     fixture.componentRef.setInput('cid', 'bafybeimismatch');
     fixture.componentRef.setInput('expectedHash', '0'.repeat(64));
     fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(component.status()).toBe('mismatch'));
     fixture.detectChanges();
-
-    expect(component.status()).toBe('mismatch');
     expect(component.previewUrl()).toBeNull();
     expect(fixture.nativeElement.querySelector('.alert--mismatch')).toBeTruthy();
   });
@@ -128,14 +119,12 @@ describe('IpfsDocumentViewerComponent', () => {
     fixture.componentRef.setInput('cid', 'bafybeifallback');
     fixture.componentRef.setInput('expectedHash', expectedHex);
     fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(component.status()).toBe('verified'));
     fixture.detectChanges();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe('https://ipfs.io/ipfs/bafybeifallback');
     expect(fetchMock.mock.calls[1][0]).toBe('https://cloudflare-ipfs.com/ipfs/bafybeifallback');
-    expect(component.status()).toBe('verified');
     expect(component.documentUrl()).toBe('https://cloudflare-ipfs.com/ipfs/bafybeifallback');
   });
 
@@ -150,11 +139,9 @@ describe('IpfsDocumentViewerComponent', () => {
     fixture.componentRef.setInput('cid', 'bafybeifail');
     fixture.componentRef.setInput('expectedHash', expectedHex);
     fixture.detectChanges();
-    await fixture.whenStable();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(component.status()).toBe('error'));
     fixture.detectChanges();
 
-    expect(component.status()).toBe('error');
     expect(component.errorMessage()).toContain('504');
     expect(fixture.nativeElement.querySelector('.alert--error')).toBeTruthy();
   });

@@ -23,7 +23,11 @@ describe('DrawdownForecastService', () => {
       { date: daysAgo(200), tonnesRetired: 500 },
     ];
 
-    const result = service.calculateDrawdownProjection('credit-1', 600, history);
+    const result = service.calculateDrawdownProjection(
+      'credit-1',
+      600,
+      history,
+    );
 
     expect(result.creditId).toBe('credit-1');
     expect(result.currentInventory).toBe(600);
@@ -80,7 +84,11 @@ describe('DrawdownForecastService', () => {
 
   it('returns months: null when currentInventory is 0 even with positive velocity', () => {
     const history = [{ date: daysAgo(5), tonnesRetired: 30 }];
-    const result = service.calculateDrawdownProjection('credit-zero', 0, history);
+    const result = service.calculateDrawdownProjection(
+      'credit-zero',
+      0,
+      history,
+    );
 
     expect(result.movingAverageVelocity.days30).toBe(30);
     expect(result.projectedDepletionMonths.days30).toEqual({
@@ -100,7 +108,11 @@ describe('DrawdownForecastService', () => {
   it('returns months: null for windows with no retirements while projecting active windows', () => {
     // Only retired 60 days ago: 30d velocity is 0, 90d and 180d are positive
     const history = [{ date: daysAgo(60), tonnesRetired: 90 }];
-    const result = service.calculateDrawdownProjection('credit-partial', 300, history);
+    const result = service.calculateDrawdownProjection(
+      'credit-partial',
+      300,
+      history,
+    );
 
     expect(result.movingAverageVelocity.days30).toBe(0);
     expect(result.projectedDepletionMonths.days30).toEqual({

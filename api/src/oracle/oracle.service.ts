@@ -514,9 +514,7 @@ export class OracleService {
     }
     return Array.isArray(contractResponse)
       ? contractResponse
-      : scValToNative(
-          contractResponse as Parameters<typeof scValToNative>[0],
-        );
+      : scValToNative(contractResponse as Parameters<typeof scValToNative>[0]);
   }
 
   /**

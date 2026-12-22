@@ -5,6 +5,8 @@ import { FormsModule } from '@angular/forms';
 import { Offer } from '@shared';
 import { WatchlistStore, type WatchAlert } from '../core/store/watchlist.store';
 
+export const STROOPS_PER_XLM = 10_000_000;
+
 /**
  * Issue #958 — watchlist panel with client-side alerts.
  *
@@ -174,8 +176,6 @@ import { WatchlistStore, type WatchAlert } from '../core/store/watchlist.store';
     `,
   ],
 })
-export const STROOPS_PER_XLM = 10_000_000;
-
 export class WatchlistComponent {
   readonly watchlist = inject<WatchlistStore>(WatchlistStore);
 

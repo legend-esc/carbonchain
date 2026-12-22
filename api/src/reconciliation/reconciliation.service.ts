@@ -170,9 +170,7 @@ export class ReconciliationService {
             'Redis unavailable for reconciliation lock — proceeding without distributed lock',
           );
         } else {
-          this.logger.error(
-            `Failed to acquire reconciliation lock: ${msg}`,
-          );
+          this.logger.error(`Failed to acquire reconciliation lock: ${msg}`);
           return { skipped: true, driftCount: 0, correctedCount: 0 };
         }
       }
@@ -445,15 +443,17 @@ export class ReconciliationService {
       const rawStatus = native['status'];
       if (typeof rawStatus !== 'string') return null;
 
+      const rawOwner = native['owner'];
+      const rawTonnes = native['tonnes'];
+
       return {
         status: rawStatus.toLowerCase(),
-        owner:
-          native['owner'] !== undefined && native['owner'] !== null
-            ? String(native['owner'])
-            : undefined,
+        owner: typeof rawOwner === 'string' ? rawOwner : undefined,
         tonnes:
-          native['tonnes'] !== undefined && native['tonnes'] !== null
-            ? String(native['tonnes'])
+          typeof rawTonnes === 'string' ||
+          typeof rawTonnes === 'number' ||
+          typeof rawTonnes === 'bigint'
+            ? String(rawTonnes)
             : undefined,
       };
     } catch {
@@ -542,19 +542,19 @@ export class ReconciliationService {
       whereClause = `WHERE entity_type = $${params.length}`;
     }
 
-    const countRows = (await this.dataSource.query(
+    const countRows = await this.dataSource.query(
       `SELECT COUNT(*)::int AS total FROM reconciliation_discrepancies ${whereClause}`,
       params,
-    )) as Array<{ total: number }>;
+    );
 
-    const rows = (await this.dataSource.query(
+    const rows = await this.dataSource.query(
       `SELECT id, entity_type, entity_id, db_status, chain_status, corrected, detected_at, corrected_at
        FROM reconciliation_discrepancies
        ${whereClause}
        ORDER BY detected_at DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, offset],
-    )) as DiscrepancyRecord[];
+    );
 
     return {
       rows,

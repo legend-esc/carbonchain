@@ -223,9 +223,7 @@ describe('OrderBookComponent', () => {
       { p: 10, q: 7 },
       { p: 8, q: 1 },
     ]);
-    expect(component.asks().map((a) => ({ p: a.price, q: a.quantity }))).toEqual([
-      { p: 12, q: 6 },
-    ]);
+    expect(component.asks().map((a) => ({ p: a.price, q: a.quantity }))).toEqual([{ p: 12, q: 6 }]);
   });
 });
 

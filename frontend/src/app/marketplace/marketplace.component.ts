@@ -254,7 +254,10 @@ const FOCUSABLE =
                           [disabled]="offer.status !== 'open' || buying() === offer.id"
                           (click)="buy(offer)"
                           [attr.aria-label]="
-                            'Buy credit ' + offer.credit_id + ' for ' + (priceStroops(offer) | price)
+                            'Buy credit ' +
+                            offer.credit_id +
+                            ' for ' +
+                            (priceStroops(offer) | price)
                           "
                           [attr.aria-busy]="buying() === offer.id"
                         >

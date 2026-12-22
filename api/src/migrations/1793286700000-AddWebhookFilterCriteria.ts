@@ -7,9 +7,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * so `WebhooksService.registerWebhook` and `triggerWebhooks` can persist and
  * evaluate event filter criteria on a fresh database.
  */
-export class AddWebhookFilterCriteria1793286700000
-  implements MigrationInterface
-{
+export class AddWebhookFilterCriteria1793286700000 implements MigrationInterface {
   name = 'AddWebhookFilterCriteria1793286700000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {

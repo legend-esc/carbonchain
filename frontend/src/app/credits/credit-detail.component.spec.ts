@@ -43,7 +43,7 @@ describe('CreditDetailComponent', () => {
   let getCredit: ReturnType<typeof vi.fn>;
   let getCreditProvenance: ReturnType<typeof vi.fn>;
   let getOracleHistory: ReturnType<typeof vi.fn>;
-  let storeCredits: ReturnType<typeof signal<typeof MOCK_CREDIT[]>>;
+  let storeCredits: ReturnType<typeof signal<(typeof MOCK_CREDIT)[]>>;
   let loadByProject: ReturnType<typeof vi.fn>;
   let navigate: ReturnType<typeof vi.fn>;
   let publicKey: ReturnType<typeof signal<string | null>>;
@@ -51,10 +51,10 @@ describe('CreditDetailComponent', () => {
   beforeEach(async () => {
     getCredit = vi.fn().mockReturnValue(of(MOCK_CREDIT));
     getCreditProvenance = vi.fn().mockReturnValue(of(MOCK_PROVENANCE));
-    getOracleHistory = vi.fn().mockReturnValue(
-      of({ data: MOCK_MRV_HISTORY, total: 1, page: 1, pageSize: 20 }),
-    );
-    storeCredits = signal<typeof MOCK_CREDIT[]>([]);
+    getOracleHistory = vi
+      .fn()
+      .mockReturnValue(of({ data: MOCK_MRV_HISTORY, total: 1, page: 1, pageSize: 20 }));
+    storeCredits = signal<(typeof MOCK_CREDIT)[]>([]);
     loadByProject = vi.fn().mockResolvedValue(undefined);
     navigate = vi.fn();
     publicKey = signal<string | null>('GABC');

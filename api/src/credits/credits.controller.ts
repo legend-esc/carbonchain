@@ -251,7 +251,8 @@ export class CreditsController {
     @Param('id') creditId: string,
   ): Promise<DrawdownProjection> {
     const credit = await this.creditsService.getCredit(creditId);
-    const currentInventory = Number(BigInt(credit.tonnes)) / Number(TONNES_SCALE);
+    const currentInventory =
+      Number(BigInt(credit.tonnes)) / Number(TONNES_SCALE);
     const retirements = await this.retirementService.listRetirements(1, 1000);
     const history = retirements.data
       .filter((r) => r.credit_id === creditId)
@@ -377,7 +378,8 @@ export class CreditsController {
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden — callerPublicKey does not match authenticated user',
+    description:
+      'Forbidden — callerPublicKey does not match authenticated user',
   })
   @UseGuards(JwtAuthGuard)
   @Idempotent()

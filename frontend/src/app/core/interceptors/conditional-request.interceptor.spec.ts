@@ -106,9 +106,7 @@ describe('conditionalRequestInterceptor (Issue #966)', () => {
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
 
       http.get('/api/portfolio').subscribe();
-      controller
-        .expectOne('/api/portfolio')
-        .flush({ holdings: 1 }, { headers: { ETag: '"v1"' } });
+      controller.expectOne('/api/portfolio').flush({ holdings: 1 }, { headers: { ETag: '"v1"' } });
 
       // Advance past CACHE_TTL_MS
       vi.setSystemTime(new Date(Date.now() + CACHE_TTL_MS + 1000));
@@ -155,11 +153,9 @@ describe('conditionalRequestInterceptor (Issue #966)', () => {
 
   it('preserves non-HttpResponse progress events in the pipeline', () => {
     const events: HttpEventType[] = [];
-    http
-      .get('/api/portfolio', { observe: 'events', reportProgress: true })
-      .subscribe((event) => {
-        events.push(event.type);
-      });
+    http.get('/api/portfolio', { observe: 'events', reportProgress: true }).subscribe((event) => {
+      events.push(event.type);
+    });
 
     const req = controller.expectOne('/api/portfolio');
     req.event({ type: HttpEventType.DownloadProgress, loaded: 50, total: 100 });

@@ -8,7 +8,10 @@ import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { ApiService } from '../core/services/api.service';
 import { CreditStore } from '../core/store/credit.store';
 import { ToastService } from '../core/services/toast.service';
-import { CurrencyStateService, CURRENCY_STORAGE_KEY } from '../shared/services/currency-state.service';
+import {
+  CurrencyStateService,
+  CURRENCY_STORAGE_KEY,
+} from '../shared/services/currency-state.service';
 import { CreditMetadata, CreditStatus } from '@shared';
 
 const makeCredit = (overrides: Partial<CreditMetadata> = {}): CreditMetadata => ({

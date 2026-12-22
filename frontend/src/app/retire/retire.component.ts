@@ -71,8 +71,8 @@ export function multipleOf100kValidator(): ValidatorFn {
 
       @if (wallet.networkMismatch()) {
         <div class="notice notice--error" role="alert">
-          Your wallet is on a different network than {{ expectedNetwork }}. Please switch networks in
-          Freighter before retiring.
+          Your wallet is on a different network than {{ expectedNetwork }}. Please switch networks
+          in Freighter before retiring.
         </div>
       }
 

@@ -6,14 +6,21 @@
  * are injected via the GraphQL context to batch loads without leaking stale
  * entities across requests.
  */
-import { Resolver, Query, ResolveField, Args, Parent, Context } from '@nestjs/graphql';
+import {
+  Resolver,
+  Query,
+  ResolveField,
+  Args,
+  Parent,
+  Context,
+} from '@nestjs/graphql';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere } from 'typeorm';
 import { CreditEntity } from '../credits/credit.entity';
 import { ProjectEntity } from '../projects/project.entity';
 import { RetirementEntity } from '../retirement/retirement.entity';
 import { VerifierEntity } from '../verifiers/verifier.entity';
-import { GraphqlContext } from './graphql-loaders';
+import type { GraphqlContext } from './graphql-loaders';
 
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
@@ -158,7 +165,9 @@ export class CreditResolver {
     if (ctx?.loaders?.projectLoader) {
       return ctx.loaders.projectLoader.load(credit.projectId);
     }
-    return (await this.projectRepository.findOneBy({ id: credit.projectId })) ?? null;
+    return (
+      (await this.projectRepository.findOneBy({ id: credit.projectId })) ?? null
+    );
   }
 
   /**

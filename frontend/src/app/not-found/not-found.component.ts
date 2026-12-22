@@ -12,9 +12,7 @@ import { RouterLink } from '@angular/router';
     <main class="not-found" aria-labelledby="not-found-title">
       <p class="code" aria-hidden="true">404</p>
       <h1 id="not-found-title">Page Not Found</h1>
-      <p class="message">
-        The page you are looking for does not exist or may have been moved.
-      </p>
+      <p class="message">The page you are looking for does not exist or may have been moved.</p>
       <a class="btn-home" routerLink="/dashboard">Back to Dashboard</a>
     </main>
   `,

@@ -7,7 +7,10 @@ import { ApiService } from '../core/services/api.service';
 import { AuthService } from '../core/services/auth.service';
 import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { ToastService } from '../core/services/toast.service';
-import { CurrencyStateService, CURRENCY_STORAGE_KEY } from '../shared/services/currency-state.service';
+import {
+  CurrencyStateService,
+  CURRENCY_STORAGE_KEY,
+} from '../shared/services/currency-state.service';
 import { Offer } from '@shared';
 
 /** Stub WebSocket so OrderBookComponent inside MarketplaceComponent does not
@@ -96,6 +99,7 @@ describe('MarketplaceComponent', () => {
   };
 
   beforeEach(async () => {
+    authMock.isAuthenticated.set(true);
     apiMock = buildApiMock();
     toastMock = { show: vi.fn() };
     vi.stubGlobal('WebSocket', StubWebSocket);
@@ -310,10 +314,12 @@ describe('MarketplaceComponent', () => {
     expect(text).not.toContain('Credit ID');
   });
 
-  it('dynamically reformats offer prices when currency changes', () => {
+  it('dynamically reformats offer prices when currency changes', async () => {
     localStorage.removeItem(CURRENCY_STORAGE_KEY);
     const currencyState = TestBed.inject(CurrencyStateService);
     currencyState.setCurrency('XLM');
+    fixture.detectChanges();
+    await fixture.whenStable();
     fixture.detectChanges();
 
     const initialText = (fixture.nativeElement as HTMLElement).textContent ?? '';

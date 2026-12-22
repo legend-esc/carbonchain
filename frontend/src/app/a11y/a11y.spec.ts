@@ -16,6 +16,7 @@ import { AuthService } from '../core/services/auth.service';
 import { ApiService } from '../core/services/api.service';
 import { CreditStore } from '../core/store/credit.store';
 import { ToastService } from '../core/services/toast.service';
+import { StellarWalletService } from '../core/services/stellar-wallet.service';
 import { WatchlistStore } from '../core/store/watchlist.store';
 import { WalletError } from '../core/services/wallet-errors';
 import { type PricePoint } from '../core/store/market-events.store';
@@ -108,6 +109,17 @@ describe('a11y — primary flows (axe, WCAG 2.1 AA)', () => {
             },
           },
           { provide: ToastService, useValue: { showSuccess: vi.fn(), showError: vi.fn() } },
+          {
+            provide: StellarWalletService,
+            useValue: {
+              publicKey: signal<string | null>('GABC').asReadonly(),
+              isConnected: signal(true).asReadonly(),
+              networkMismatch: signal(false).asReadonly(),
+              expectedNetwork: signal('testnet').asReadonly(),
+              startBalancePolling: vi.fn(),
+              stopBalancePolling: vi.fn(),
+            },
+          },
           { provide: Router, useValue: { navigate: vi.fn() } },
         ],
       });
@@ -188,6 +200,17 @@ describe('a11y — primary flows (axe, WCAG 2.1 AA)', () => {
             },
           },
           { provide: ToastService, useValue: { showSuccess: vi.fn(), showError: vi.fn() } },
+          {
+            provide: StellarWalletService,
+            useValue: {
+              publicKey: signal<string | null>('GABC').asReadonly(),
+              isConnected: signal(true).asReadonly(),
+              networkMismatch: signal(false).asReadonly(),
+              expectedNetwork: signal('testnet').asReadonly(),
+              startBalancePolling: vi.fn(),
+              stopBalancePolling: vi.fn(),
+            },
+          },
           { provide: Router, useValue: { navigate: vi.fn() } },
         ],
       });

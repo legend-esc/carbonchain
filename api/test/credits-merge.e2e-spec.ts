@@ -226,7 +226,8 @@ describe('CreditsController POST /credits/merge (e2e)', () => {
       .post('/credits/merge')
       .set('Authorization', 'Bearer test-token')
       .send({
-        callerPublicKey: 'GOTHERACCOUNT00000000000000000000000000000000000000000000',
+        callerPublicKey:
+          'GOTHERACCOUNT00000000000000000000000000000000000000000000',
         creditIds: ['credit-aaa', 'credit-bbb'],
         nonce: 1,
       })
