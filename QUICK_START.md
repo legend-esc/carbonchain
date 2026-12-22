@@ -32,20 +32,9 @@ This funds the admin account, compiles all Soroban contracts, deploys them, and 
 
 ---
 
-## Step 2: Initialize registry and register a project
+## Step 2: Register a methodology and project
 
 ```bash
-# Initialize the registry
-stellar contract invoke \
-  --id $(jq -r '.credit_registry' contract-ids.testnet.json) \
-  --source carbonchain-admin \
-  --network testnet \
-  -- \
-  initialize \
-  --admin $(stellar keys address carbonchain-admin) \
-  --retirement_contract $(jq -r '.retirement' contract-ids.testnet.json) \
-  --required_approvals 1
-
 # Register a methodology
 stellar contract invoke \
   --id $(jq -r '.credit_registry' contract-ids.testnet.json) \
@@ -66,7 +55,7 @@ stellar contract invoke \
   -- \
   register_project \
   --owner $(stellar keys address carbonchain-admin) \
-  --project_id "PROJ-001" \
+  --project-id "PROJ-001" \
   --name "Amazon REDD+" \
   --description "Amazon basin REDD+ conservation project" \
   --location "BR"
@@ -96,12 +85,12 @@ stellar contract invoke \
   -- \
   submit_credit \
   --issuer $(stellar keys address carbonchain-admin) \
-  --project_id "PROJ-001" \
-  --vintage_year 2024 \
+  --project-id "PROJ-001" \
+  --vintage-year 2024 \
   --methodology VCS \
   --geography BR \
   --tonnes 1000000 \
-  --ipfs_hash "bafybei123" \
+  --ipfs-hash "bafybei123" \
   --nonce 0
 ```
 
@@ -131,17 +120,17 @@ stellar contract invoke \
   -- \
   approve_and_mint \
   --verifier $(stellar keys address carbonchain-admin) \
-  --credit_id <CREDIT_ID> \
+  --credit-id <CREDIT_ID> \
   --nonce 0
 
 # Verify the credit is now Active
 stellar contract invoke \
-  --id $(jq -r '.credit_registry' contract-ids.testnet.json') \
+  --id $(jq -r '.credit_registry' contract-ids.testnet.json) \
   --source carbonchain-admin \
   --network testnet \
   -- \
   get_credit \
-  --credit_id <CREDIT_ID>
+  --credit-id <CREDIT_ID>
 ```
 
 Check the status field — it should be `Active` (1).
@@ -158,7 +147,7 @@ stellar contract invoke \
   -- \
   retire \
   --buyer $(stellar keys address carbonchain-admin) \
-  --credit_id <CREDIT_ID> \
+  --credit-id <CREDIT_ID> \
   --tonnes 1000000 \
   --reason "2024 Scope 3 offset" \
   --registry $(jq -r '.credit_registry' contract-ids.testnet.json) \
@@ -178,7 +167,7 @@ stellar contract invoke \
   -- \
   approve_and_mint \
   --verifier $(stellar keys address verifier1) \
-  --credit_id <CREDIT_ID> \
+  --credit-id <CREDIT_ID> \
   --nonce 0
 
 # Verifier 2 approves — credit becomes Active
@@ -189,7 +178,7 @@ stellar contract invoke \
   -- \
   approve_and_mint \
   --verifier $(stellar keys address verifier2) \
-  --credit_id <CREDIT_ID> \
+  --credit-id <CREDIT_ID> \
   --nonce 0
 ```
 

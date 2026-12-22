@@ -1,0 +1,59 @@
+name: Feature Request
+description: Propose a new feature or improvement
+labels:
+  - enhancement
+body:
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Layer
+      description: Which part of the system does this affect?
+      options:
+        - contracts
+        - api
+        - frontend
+        - scripts
+        - docs
+        - other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem does this feature solve? Link related issues if any.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How should it work? Include interface sketches, API shapes, or pseudocode if helpful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches you evaluated and why you ruled them out.
+    validations:
+      required: false
+
+  - type: textarea
+    id: tasks
+    attributes:
+      label: Open tasks for contributors
+      description: If this is a known gap, list what needs to be built so contributors can pick up sub-tasks.
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Mockups, references, related PRs, or anything else relevant.
+    validations:
+      required: false
