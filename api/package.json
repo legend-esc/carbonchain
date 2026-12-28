@@ -26,7 +26,7 @@
     "migration:show": "typeorm-ts-node-commonjs migration:show -d src/data-source.ts"
   },
   "dependencies": {
-    "@apollo/server": "^5.0.0",
+    "@apollo/server": "^6.0.1",
     "@as-integrations/express5": "^1.1.2",
     "@nestjs/apollo": "^13.4.5",
     "@nestjs/common": "^11.0.1",
