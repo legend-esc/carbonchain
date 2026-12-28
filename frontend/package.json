@@ -49,7 +49,7 @@
     "@angular-eslint/eslint-plugin-template": "^21.4.0",
     "@angular-eslint/template-parser": "^21.4.0",
     "@angular/build": "^21.2.22",
-    "@angular/cli": "^21.2.22",
+    "@angular/cli": "^22.3.2",
     "@angular/compiler-cli": "^21.2.22",
     "@playwright/test": "^1.50.0",
     "@types/jasmine": "^6.0.0",
